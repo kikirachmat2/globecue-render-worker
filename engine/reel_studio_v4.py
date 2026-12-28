@@ -571,7 +571,7 @@ def create_and_audit_storyboard_v4(article: Dict[str, Any], prev_feedback: str =
         "Create a 62-72 second vertical news Reel storyboard (STRICTLY 142-162 spoken words TOTAL, max 1 comma/beat) with 14-15 visual beats.\n"
         f"RECENT ZURA LESSONS TO APPLY:\n{lessons_block}\n\n"
         "CRITICAL RULES:\n"
-        "1. NARRATION QUALITY (5 ACTS: 1=Scroll-Stopping Hook with shock stat/contrarian claim, 2=Context, 3=Escalation, 4=Impact, 5=Polarizing Debate Takeaway): Brisk, plain-English human broadcast journalism. NEVER open Beat 1 with weak filler like 'Today we look at' or 'In recent news'.\n"
+        "1. NARRATION QUALITY (5 ACTS: 1=Scroll-Stopping Hook with shock stat/contrarian claim, 2=Context with active verbs, 3=Escalation with a punchy 5-7 word twist beat, 4=High-Stakes Impact with zero passive bureaucratic filler like 'analysts are gauging', 5=Unfolding next deadline + polarizing debate + subtle non-cheesy follow CTA like 'Follow GlobeCue before this deadline hits—do you back this move, or is it a trap?'): Brisk, plain-English human broadcast journalism. NEVER open Beat 1 with weak filler like 'Today we look at' or 'In recent news'.\n"
         f"   - BANNED CLICHES: {', '.join(BANNED_CLICHES[:10])}.\n"
         "   - Every beat MUST have 'spokenText' (5-16 words, varying between crisp 5-7 word punchlines and 13-16 word context lines) ending with a period, question mark, or exclamation mark.\n"
         "2. VIDEO-DOMINANT VISUALS (9-10 VIDEOS : 3-5 PRECISION PHOTOS):\n"
@@ -838,7 +838,7 @@ def create_and_audit_storyboard_v4(article: Dict[str, Any], prev_feedback: str =
                 "Upgrade ONLY weak spokenText beats (and Beat 1 hook if weak) to score >= 8/10 on hook scroll-stop, retention, subtitle punchiness, and follow/share trigger.\n"
                 f"CRITIQUE: {script_qc['notes']}\n"
                 f"FACTS SUMMARY: {summary[:400]}\n"
-                "RULES: Keep exact beat count, exact indices, 125-152 total words, 5-16 words/beat ending with . ! or ?, zero AI cliches, zero em-dashes, preserve facts strictly.\n"
+                "RULES: Keep exact beat count, exact indices, 125-152 total words, 5-16 words/beat ending with . ! or ?, zero AI cliches, zero em-dashes, preserve facts strictly. Eliminate passive corporate phrasing ('analysts are gauging', bureaucratic filler) in Acts 2-4, add sharp retention pivots, and make the FINAL Act 5 beat state the unfolding next stakes plus a crisp non-cheesy reason to follow GlobeCue and debate in comments (score >= 8/10).\n"
                 f"BEATS: {json.dumps([{'idx': i, 'act': draft['beats'][i].get('act'), 'spokenText': draft['beats'][i].get('spokenText')} for i in non_sot], ensure_ascii=False)}\n"
                 'Return ONLY JSON: {"debate_question": "...", "beats": [{"idx": 0, "spokenText": "..."}]}'
             )
@@ -1728,6 +1728,8 @@ def _sanitize_dm_owner(raw_owner: str) -> str:
 
 
 def _gather_video_candidates(query: str, broll_query: str, mood: str, role: str, seen_vids: set, allow_pixabay: bool = True) -> List[Tuple[bytes, Dict[str, Any]]]:
+    from concurrent.futures import ThreadPoolExecutor
+    rfh_cands: List[Tuple[bytes, Dict[str, Any]]] = []
     serper_cands: List[Tuple[bytes, Dict[str, Any]]] = []
     dm_cands: List[Tuple[bytes, Dict[str, Any]]] = []
     wm_cands: List[Tuple[bytes, Dict[str, Any]]] = []
@@ -1737,14 +1739,110 @@ def _gather_video_candidates(query: str, broll_query: str, mood: str, role: str,
 
     q_tokens = {w.lower() for w in re.findall(r"[a-zA-Z0-9]{3,}", query)}
 
-    # 0. Fast VPS-reachable Real Footage Harvester (Article Obscura, Archive.org, NASA, Wikimedia, Pexels)
-    try:
-        import real_footage_harvester as _rfh
-        rfh_cands = _rfh.search_real_video_candidates(query, broll_query, seen_vids, article_url=os.getenv('_GC_ACTIVE_ARTICLE_URL', ''))
-        if rfh_cands:
-            serper_cands.extend(rfh_cands)
-    except Exception:
-        pass
+    def _fetch_rfh() -> List[Tuple[bytes, Dict[str, Any]]]:
+        try:
+            import real_footage_harvester as _rfh
+            return list(_rfh.search_real_video_candidates(query, broll_query, seen_vids, article_url=os.getenv('_GC_ACTIVE_ARTICLE_URL', '')) or [])
+        except Exception:
+            return []
+
+    def _fetch_dm() -> List[Tuple[bytes, Dict[str, Any]]]:
+        out: List[Tuple[bytes, Dict[str, Any]]] = []
+        if "dailymotion" in _DEAD_PROVIDERS:
+            return out
+        dm_queries = [query[:60]]
+        dm_short = " ".join(re.findall(r"[a-zA-Z0-9]{3,}", query)[:3])
+        if dm_short and dm_short.lower() != query[:60].strip().lower():
+            dm_queries.append(dm_short)
+        dm_bq = " ".join(re.findall(r"[a-zA-Z0-9]{3,}", broll_query or "")[:2])
+        if dm_bq and dm_bq.lower() not in {x.lower() for x in dm_queries}:
+            dm_queries.append(dm_bq)
+        dm_seen_local: set[str] = set()
+        for dm_q in dm_queries:
+            if len(out) >= 3:
+                break
+            try:
+                dm = requests.get(
+                    "https://api.dailymotion.com/videos",
+                    params={"search": dm_q, "flags": "no_live", "fields": "id,title,owner.screenname,duration,thumbnail_480_url", "limit": 8, "sort": "relevance"},
+                    timeout=6,
+                )
+                if dm.status_code == 200:
+                    for v in dm.json().get("list") or []:
+                        vid = str(v.get("id") or "")
+                        if not vid or vid in seen_vids or vid in dm_seen_local:
+                            continue
+                        dur = int(v.get("duration") or 0)
+                        turl = str(v.get("thumbnail_480_url") or "")
+                        vtitle = _clean_text(v.get("title") or "").lower()
+                        if q_tokens and not any(t in vtitle for t in q_tokens):
+                            continue
+                        owner = _sanitize_dm_owner(str(v.get("owner.screenname") or ""))
+                        if 15 <= dur <= 900 and turl:
+                            tr = requests.get(turl, timeout=5)
+                            if tr.status_code == 200 and len(tr.content) > 5000:
+                                dm_seen_local.add(vid)
+                                out.append((tr.content, {"kind": "dailymotion", "vid": vid, "courtesy": f"Video Courtesy: {owner}"}))
+            except Exception:
+                pass
+        return out
+
+    def _fetch_wm() -> List[Tuple[bytes, Dict[str, Any]]]:
+        out: List[Tuple[bytes, Dict[str, Any]]] = []
+        try:
+            wmv = requests.get(
+                "https://commons.wikimedia.org/w/api.php",
+                params={"action": "query", "generator": "search", "gsrsearch": f"filetype:video {broll_query[:55]}", "gsrnamespace": 6, "gsrlimit": 8, "prop": "imageinfo", "iiprop": "url|thumburl|mime|size", "iiurlwidth": 640, "format": "json"},
+                headers={"User-Agent": "GlobeCueNewsBot/1.0 (https://globecue.tech)"},
+                timeout=6,
+            )
+            if wmv.status_code == 200:
+                for _, pg in ((wmv.json().get("query") or {}).get("pages") or {}).items():
+                    ii = (pg.get("imageinfo") or [{}])[0]
+                    vurl, turl, mime = str(ii.get("url") or ""), str(ii.get("thumburl") or ""), str(ii.get("mime") or "")
+                    size_b = int(ii.get("size") or 0)
+                    vid = f"wm_{pg.get('pageid')}"
+                    is_vid = urlparse(vurl).path.lower().endswith((".mp4", ".webm", ".ogv")) or mime.startswith(("video/", "application/ogg"))
+                    if vid not in seen_vids and is_vid and size_b <= 80_000_000 and turl:
+                        tr = requests.get(turl, timeout=5, headers={"User-Agent": "GlobeCueNewsBot/1.0"})
+                        if tr.status_code == 200 and len(tr.content) > 5000:
+                            out.append((tr.content, {"kind": "wikimedia", "vid": vid, "url": vurl, "courtesy": "Video Courtesy: Wikimedia Commons"}))
+        except Exception:
+            pass
+        return out
+
+    def _fetch_ar() -> List[Tuple[bytes, Dict[str, Any]]]:
+        out: List[Tuple[bytes, Dict[str, Any]]] = []
+        if not broll_query:
+            return out
+        try:
+            terms = " AND ".join(re.findall(r"[a-zA-Z0-9]{3,}", broll_query)[:3])
+            if terms:
+                aq = f'mediatype:movies AND title:({terms}) AND (format:"MPEG4" OR format:"h.264") AND year:[2018 TO 2026] AND -collection:tvarchive AND -collection:speedruns AND -collection:classic_cartoons'
+                ar = requests.get("https://archive.org/advancedsearch.php", params={"q": aq, "fl[]": ["identifier", "title"], "rows": 5, "output": "json"}, timeout=6)
+                if ar.status_code == 200:
+                    for doc in ((ar.json().get("response") or {}).get("docs") or [])[:3]:
+                        ident = str(doc.get("identifier") or "")
+                        vid = f"ar_{ident}"
+                        if ident and vid not in seen_vids:
+                            tr = requests.get(f"https://archive.org/services/img/{ident}", timeout=5)
+                            if tr.status_code == 200 and len(tr.content) > 5000:
+                                out.append((tr.content, {"kind": "archive", "vid": vid, "ident": ident, "courtesy": "Video Courtesy: Internet Archive"}))
+        except Exception:
+            pass
+        return out
+
+    # Run all 4 keyless real-video providers in parallel (unconditional, never starved by rfh)
+    with ThreadPoolExecutor(max_workers=4) as ex:
+        f_rfh = ex.submit(_fetch_rfh)
+        f_dm = ex.submit(_fetch_dm)
+        f_wm = ex.submit(_fetch_wm)
+        f_ar = ex.submit(_fetch_ar)
+        for fut, dst in ((f_rfh, rfh_cands), (f_dm, dm_cands), (f_wm, wm_cands), (f_ar, ar_cands)):
+            try:
+                dst.extend(fut.result(timeout=12))
+            except Exception:
+                pass
 
     # 1. Serper Real News Videos (skip if exhausted 400/402/429)
     serper_key = os.getenv("SERPER_API_KEY", "").strip()
@@ -1757,7 +1855,7 @@ def _gather_video_candidates(query: str, broll_query: str, mood: str, role: str,
                     "https://google.serper.dev/videos",
                     headers={"X-API-KEY": serper_key, "Content-Type": "application/json"},
                     json={"q": sq, "num": 8},
-                    timeout=10,
+                    timeout=6,
                 )
                 if sr.status_code in (400, 402, 429):
                     _DEAD_PROVIDERS.add("serper")
@@ -1778,14 +1876,14 @@ def _gather_video_candidates(query: str, broll_query: str, mood: str, role: str,
                             if vid in seen_vids:
                                 continue
                             turl = img_url or f"https://i.ytimg.com/vi/{vid_id}/hqdefault.jpg"
-                            tr = requests.get(turl, timeout=6)
+                            tr = requests.get(turl, timeout=5)
                             if tr.status_code == 200 and len(tr.content) > 4000:
                                 serper_cands.append((tr.content, {"kind": "youtube", "vid": vid, "yt_id": vid_id, "courtesy": f"Video Courtesy: {ch}"}))
                         elif dm_m:
                             vid = dm_m.group(1)
                             if vid in seen_vids or not img_url:
                                 continue
-                            tr = requests.get(img_url, timeout=6)
+                            tr = requests.get(img_url, timeout=5)
                             if tr.status_code == 200 and len(tr.content) > 4000:
                                 serper_cands.append((tr.content, {"kind": "dailymotion", "vid": vid, "courtesy": f"Video Courtesy: {ch}"}))
             except Exception:
@@ -1815,7 +1913,7 @@ def _gather_video_candidates(query: str, broll_query: str, mood: str, role: str,
                 if not vid_id or f"yt_{vid_id}" in seen_vids or (dur_s and (dur_s < 12 or dur_s > 900)):
                     continue
                 thumb_url = f"https://i.ytimg.com/vi/{vid_id}/hqdefault.jpg"
-                tr = requests.get(thumb_url, timeout=6)
+                tr = requests.get(thumb_url, timeout=5)
                 if tr.status_code == 200 and len(tr.content) > 4000:
                     ch = _clean_text(info.get("uploader") or info.get("channel") or "YouTube")
                     yt_cands.append((tr.content, {"kind": "youtube", "vid": f"yt_{vid_id}", "yt_id": vid_id, "courtesy": f"Video Courtesy: {ch[:28]}"}))
@@ -1824,87 +1922,7 @@ def _gather_video_candidates(query: str, broll_query: str, mood: str, role: str,
         except Exception:
             pass
 
-    # 3. Dailymotion (unfiltered + news, broader 3-keyword fallback if < 2 hits)
-    if len(serper_cands) < 4 and "dailymotion" not in _DEAD_PROVIDERS:
-        dm_queries = [query[:60]]
-        dm_short = " ".join(re.findall(r"[a-zA-Z0-9]{3,}", query)[:3])
-        if dm_short and dm_short.lower() != query[:60].strip().lower():
-            dm_queries.append(dm_short)
-        dm_bq = " ".join(re.findall(r"[a-zA-Z0-9]{3,}", broll_query or "")[:2])
-        if dm_bq and dm_bq.lower() not in {x.lower() for x in dm_queries}:
-            dm_queries.append(dm_bq)
-        dm_seen_local: set[str] = set()
-        for dm_q in dm_queries:
-            if len(dm_cands) >= 3:
-                break
-            try:
-                dm = requests.get(
-                    "https://api.dailymotion.com/videos",
-                    params={"search": dm_q, "flags": "no_live", "fields": "id,title,owner.screenname,duration,thumbnail_480_url", "limit": 8, "sort": "relevance"},
-                    timeout=10,
-                )
-                if dm.status_code == 200:
-                    for v in dm.json().get("list") or []:
-                        vid = str(v.get("id") or "")
-                        if not vid or vid in seen_vids or vid in dm_seen_local:
-                            continue
-                        dur = int(v.get("duration") or 0)
-                        turl = str(v.get("thumbnail_480_url") or "")
-                        vtitle = _clean_text(v.get("title") or "").lower()
-                        if q_tokens and not any(t in vtitle for t in q_tokens):
-                            continue
-                        owner = _sanitize_dm_owner(str(v.get("owner.screenname") or ""))
-                        if 15 <= dur <= 900 and turl:
-                            tr = requests.get(turl, timeout=6)
-                            if tr.status_code == 200 and len(tr.content) > 5000:
-                                dm_seen_local.add(vid)
-                                dm_cands.append((tr.content, {"kind": "dailymotion", "vid": vid, "courtesy": f"Video Courtesy: {owner}"}))
-            except Exception:
-                pass
-
-    # 4. Wikimedia Commons Video API
-    if len(serper_cands) < 2:
-      try:
-        wmv = requests.get(
-            "https://commons.wikimedia.org/w/api.php",
-            params={"action": "query", "generator": "search", "gsrsearch": f"filetype:video {broll_query[:55]}", "gsrnamespace": 6, "gsrlimit": 8, "prop": "imageinfo", "iiprop": "url|thumburl|mime|size", "iiurlwidth": 640, "format": "json"},
-            headers={"User-Agent": "GlobeCueNewsBot/1.0 (https://globecue.tech)"},
-            timeout=10,
-        )
-        if wmv.status_code == 200:
-            for _, pg in ((wmv.json().get("query") or {}).get("pages") or {}).items():
-                ii = (pg.get("imageinfo") or [{}])[0]
-                vurl, turl, mime = str(ii.get("url") or ""), str(ii.get("thumburl") or ""), str(ii.get("mime") or "")
-                size_b = int(ii.get("size") or 0)
-                vid = f"wm_{pg.get('pageid')}"
-                is_vid = urlparse(vurl).path.lower().endswith((".mp4", ".webm", ".ogv")) or mime.startswith(("video/", "application/ogg"))
-                if vid not in seen_vids and is_vid and size_b <= 80_000_000 and turl:
-                    tr = requests.get(turl, timeout=5, headers={"User-Agent": "GlobeCueNewsBot/1.0"})
-                    if tr.status_code == 200 and len(tr.content) > 5000:
-                        wm_cands.append((tr.content, {"kind": "wikimedia", "vid": vid, "url": vurl, "courtesy": "Video Courtesy: Wikimedia Commons"}))
-      except Exception:
-          pass
-
-    # 5. Internet Archive Video (2018-2026, relevance sort)
-    if broll_query:
-        try:
-            terms = " AND ".join(re.findall(r"[a-zA-Z0-9]{3,}", broll_query)[:3])
-            if terms:
-                aq = f'mediatype:movies AND title:({terms}) AND (format:"MPEG4" OR format:"h.264") AND year:[2018 TO 2026] AND -collection:tvarchive AND -collection:speedruns AND -collection:classic_cartoons'
-                ar = requests.get("https://archive.org/advancedsearch.php", params={"q": aq, "fl[]": ["identifier", "title"], "rows": 5, "output": "json"}, timeout=10)
-                if ar.status_code == 200:
-                    for doc in ((ar.json().get("response") or {}).get("docs") or [])[:3]:
-                        ident = str(doc.get("identifier") or "")
-                        vid = f"ar_{ident}"
-                        if ident and vid not in seen_vids:
-                            tr = requests.get(f"https://archive.org/services/img/{ident}", timeout=6)
-                            if tr.status_code == 200 and len(tr.content) > 5000:
-                                ar_cands.append((tr.content, {"kind": "archive", "vid": vid, "ident": ident, "courtesy": "Video Courtesy: Internet Archive"}))
-        except Exception:
-            pass
-
-    # 6. Pixabay Live-Action Film — KEPEPET ONLY when real footage sources < 2
-    real_count = len(serper_cands) + len(yt_cands) + len(dm_cands) + len(wm_cands) + len(ar_cands)
+    # 6. Pixabay Live-Action Film — STRICT CAP backup only
 
     pkey = os.getenv("PIXABAY_API_KEY", "").strip()
     if allow_pixabay and pkey and broll_query:
@@ -1946,16 +1964,16 @@ def _gather_video_candidates(query: str, broll_query: str, mood: str, role: str,
             except Exception:
                 pass
 
-    # Real-footage-first merge (Pixabay strictly last)
+    # Real-footage-first merge (Dailymotion + rfh + Wikimedia + Archive ahead of Pixabay)
     merged: List[Tuple[bytes, Dict[str, Any]]] = []
-    buckets = [serper_cands[:3], yt_cands[:2], dm_cands[:2], wm_cands[:2], ar_cands[:2], px_cands[:2]]
+    buckets = [dm_cands[:2], rfh_cands[:2], wm_cands[:2], ar_cands[:2], serper_cands[:2], yt_cands[:2], px_cands[:2]]
     for slot in range(3):
         for bk in buckets:
             if slot < len(bk) and len(merged) < 6:
                 merged.append(bk[slot])
     logger.info(
         "VIDEO_CANDS: q=%r total=%d dm=%d wm=%d ar=%d rfh=%d px=%d",
-        query[:35], len(merged), len(dm_cands), len(wm_cands), len(ar_cands), len(serper_cands), len(px_cands),
+        query[:35], len(merged), len(dm_cands), len(wm_cands), len(ar_cands), len(rfh_cands), len(px_cands),
     )
     return merged
 
@@ -2095,15 +2113,13 @@ def _download_and_verify_video(
             dm_url = f"https://www.dailymotion.com/video/{meta['vid']}"
             fmt = "best[height<=1080][height>=480]/best[height<=1080]/best"
             dm_extra = ["--remux-video", "mp4", "--force-overwrites"]
-            for extra_flags in ([], ["--impersonate", "chrome"]):
-                try:
-                    subprocess.run(["yt-dlp", *extra_flags, "--download-sections", "*00:00:04-00:00:26", *dm_extra, dm_url, "-f", fmt, "-o", str(raw_mp4), "--quiet"], timeout=35, check=True)
-                    if raw_mp4.exists() and raw_mp4.stat().st_size > 40_000:
-                        dm_ok = True
-                        _PROVIDER_FAILS["dailymotion"] = 0
-                        break
-                except Exception:
-                    raw_mp4.unlink(missing_ok=True)
+            try:
+                subprocess.run(["yt-dlp", "--impersonate", "chrome", "--download-sections", "*00:00:04-00:00:26", *dm_extra, dm_url, "-f", fmt, "-o", str(raw_mp4), "--quiet"], timeout=18, check=True)
+                if raw_mp4.exists() and raw_mp4.stat().st_size > 40_000:
+                    dm_ok = True
+                    _PROVIDER_FAILS["dailymotion"] = 0
+            except Exception:
+                raw_mp4.unlink(missing_ok=True)
             if not dm_ok:
                 _PROVIDER_FAILS["dailymotion"] = _PROVIDER_FAILS.get("dailymotion", 0) + 1
                 if _PROVIDER_FAILS["dailymotion"] >= 4:
@@ -2524,7 +2540,7 @@ def source_and_verify_media_v4(
                     break
                 px_total = sum(1 for bx in beats if "pixabay" in str(bx.get("courtesy") or "").lower())
                 vcands = _gather_video_candidates(pass_q, pass_bq, mood, role, seen_vids, allow_pixabay=(px_total < max_px))
-                picks = vision_tournament_pick(vcands, headline, spoken, min_score=7.2, target_object=target_obj)
+                picks = vision_tournament_pick(vcands, headline, spoken, min_score=6.8, target_object=target_obj)
                 for _, meta, score in picks[:3]:
                     if is_sot and meta.get("kind") not in ("youtube", "dailymotion"):
                         continue
@@ -3349,7 +3365,11 @@ def pre_render_visual_audit_and_heal(
         logger.info("PRE_RENDER_HEALING_ROUND_%d: fixing %d beats %s", rnd, len(fix_list), [i + 1 for i in fix_list])
         for i in fix_list:
             tobj = str(beats[i].get("targetObject") or "").strip()
-            if tobj:
+            broll_q = str(beats[i].get("brollQuery") or "").strip()
+            _is_vid_role = beats[i].get("mediaRole") in ("real_news_video", "broll_video")
+            if _is_vid_role:
+                beats[i]["visualQuery"] = (tobj or broll_q or headline).strip()
+            elif tobj:
                 beats[i]["visualQuery"] = f"{tobj} photography".strip()
             vid_cnt = sum(1 for bx in beats if bx.get("visualType") == "video")
             if rnd >= 2 and beats[i].get("visualType") == "video" and vid_cnt > 4:
@@ -3480,15 +3500,20 @@ def run_v4_pipeline(slug: Optional[str], out_dir: Path, publish: bool = False, f
             vid_cnt = sum(1 for bx in beats if bx.get("visualType") == "video")
             tobj = str(beats[i].get("targetObject") or "").strip()
             broll_q = str(beats[i].get("brollQuery") or "").strip()
+            _is_vid_role = beats[i].get("mediaRole") in ("real_news_video", "broll_video")
             if post_rnd == 2:
-                beats[i]["visualQuery"] = f"{broll_q or tobj or _h_short} real photo".strip()
-                if beats[i].get("visualType") != "video" or vid_cnt > _min_vb_keep:
+                if _is_vid_role and vid_cnt <= _min_vb_keep:
+                    beats[i]["visualQuery"] = (broll_q or tobj or _h_short).strip()
+                else:
+                    beats[i]["visualQuery"] = f"{broll_q or tobj or _h_short} real photo".strip()
                     beats[i]["mediaRole"] = "real_news_photo"
             else:
-                if tobj:
+                if _is_vid_role:
+                    beats[i]["visualQuery"] = (tobj or broll_q or _h_short).strip()
+                    if beats[i].get("visualType") == "video" and vid_cnt > _min_vb_keep:
+                        beats[i]["mediaRole"] = "real_news_photo"
+                elif tobj:
                     beats[i]["visualQuery"] = f"{tobj} photography".strip()
-                if beats[i].get("visualType") == "video" and vid_cnt > _min_vb_keep:
-                    beats[i]["mediaRole"] = "real_news_photo"
         beats, media_stats, _ = source_and_verify_media_v4(
             art, beats, job_id, sb["mood"], only_indices=post_bad, seen_hashes=seen_hashes, seen_vids=seen_vids, skip_story_pool=True
         )

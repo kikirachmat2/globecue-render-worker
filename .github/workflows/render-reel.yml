@@ -121,7 +121,8 @@ jobs:
           REEL_MIN_REAL_VIDEO_BEATS: "4"
           REEL_MAX_PIXABAY_BEATS: "2"
           REEL_MAX_PHOTO_BEATS: "6"
-          REEL_PRE_HEAL_ROUNDS: "2"
+          REEL_PRE_HEAL_ROUNDS: "1"
+          REEL_VAULT_BUDGET_MIN: "20"
           REEL_VAULT_TG_NOTIFY: "0"
           GITHUB_RUN_ID: ${{ github.run_id }}
           GITHUB_REPOSITORY: ${{ github.repository }}
