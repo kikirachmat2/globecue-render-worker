@@ -1640,7 +1640,7 @@ def vision_tournament_pick(
         f"{subj_line}"
         f"Inspect candidates #1..#{len(cands)} in this 9:16 vertical crop preview grid.\n"
         "Rank the top 3 candidates that literally depict this spoken line and subject.\n"
-        "STRICTLY REJECT any candidate with: (1) visual does not match narration/subject, "
+        "STRICTLY REJECT any candidate with: (1) visual does not match narration/subject or is off-topic footage (e.g. space/NASA, generic sunsets, unrelated cartoons/diagrams not mentioned in narration), "
         "(2) sliced/cropped face, head, or main subject in the 9:16 vertical frame, "
         "(3) watermark, stock template, 3D CGI clipart, split-screen thumbnail, flyer, or heavy baked-in text.\n"
         'Return ONLY JSON: {"ranked": [{"index": <1..6>, "score": <0.0..10.0>, "matches_narration": true, "crop_safe_9x16": true, "issue": "short"}], "reason": "short"}'
@@ -1772,7 +1772,7 @@ def _gather_video_candidates(query: str, broll_query: str, mood: str, role: str,
                         img_url = str(v.get("imageUrl") or "")
                         yt_m = re.search(r"(?:youtube\.com/watch\?v=|youtu\.be/)([A-Za-z0-9_-]{11})", link)
                         dm_m = re.search(r"dailymotion\.com/video/([A-Za-z0-9]+)", link)
-                        if yt_m:
+                        if yt_m and "youtube" not in _DEAD_PROVIDERS:
                             vid_id = yt_m.group(1)
                             vid = f"yt_{vid_id}"
                             if vid in seen_vids:
@@ -1953,6 +1953,10 @@ def _gather_video_candidates(query: str, broll_query: str, mood: str, role: str,
         for bk in buckets:
             if slot < len(bk) and len(merged) < 6:
                 merged.append(bk[slot])
+    logger.info(
+        "VIDEO_CANDS: q=%r total=%d dm=%d wm=%d ar=%d rfh=%d px=%d",
+        query[:35], len(merged), len(dm_cands), len(wm_cands), len(ar_cands), len(serper_cands), len(px_cands),
+    )
     return merged
 
 
@@ -2005,6 +2009,8 @@ def _download_and_verify_video(
                 mid_jpg.unlink(missing_ok=True)
             return geom_res
         if meta["kind"] == "youtube":
+            if "youtube" in _DEAD_PROVIDERS:
+                return None
             yt_url = f"https://www.youtube.com/watch?v={meta['yt_id']}"
             fmt = (
                 "bestvideo[height<=1080][height>=480][ext=mp4]+bestaudio[ext=m4a]/best[height<=1080][ext=mp4]/best[height<=1080]/best"
@@ -2012,21 +2018,31 @@ def _download_and_verify_video(
                 else "bestvideo[height<=1080][height>=480][ext=mp4]/best[height<=1080]/best"
             )
             mux_flag = "--merge-output-format" if keep_audio else "--remux-video"
-            try:
-                subprocess.run(
-                    [
-                        "yt-dlp", "--extractor-args", "youtube:player_client=tv_embedded,ios",
-                        "--download-sections", "*00:00:08-00:00:32", mux_flag, "mp4", "--force-overwrites",
-                        yt_url, "-f", fmt, "-o", str(raw_mp4), "--quiet",
-                    ],
-                    timeout=45, check=True,
-                )
-            except Exception:
+            yp = subprocess.run(
+                [
+                    "yt-dlp", "--extractor-args", "youtube:player_client=tv_embedded,ios",
+                    "--download-sections", "*00:00:08-00:00:32", mux_flag, "mp4", "--force-overwrites",
+                    yt_url, "-f", fmt, "-o", str(raw_mp4), "--quiet",
+                ],
+                capture_output=True, text=True, timeout=45, check=False,
+            )
+            if yp.returncode != 0:
+                err_low = (yp.stderr or "").lower()
                 raw_mp4.unlink(missing_ok=True)
-                subprocess.run(
+                if "sign in" in err_low or "bot" in err_low:
+                    _DEAD_PROVIDERS.add("youtube")
+                    logger.warning("YOUTUBE_BOT_BLOCKED: disabling youtube for this run.")
+                    return None
+                yp2 = subprocess.run(
                     ["yt-dlp", mux_flag, "mp4", "--force-overwrites", yt_url, "-f", fmt, "-o", str(raw_mp4), "--quiet"],
-                    timeout=45, check=True,
+                    capture_output=True, text=True, timeout=45, check=False,
                 )
+                if yp2.returncode != 0:
+                    err2 = (yp2.stderr or "").lower()
+                    if "sign in" in err2 or "bot" in err2:
+                        _DEAD_PROVIDERS.add("youtube")
+                    raw_mp4.unlink(missing_ok=True)
+                    return None
         elif meta["kind"] == "dailymotion":
             import real_footage_harvester as _rfh
             dm_ok = False
@@ -2508,8 +2524,8 @@ def source_and_verify_media_v4(
                     break
                 px_total = sum(1 for bx in beats if "pixabay" in str(bx.get("courtesy") or "").lower())
                 vcands = _gather_video_candidates(pass_q, pass_bq, mood, role, seen_vids, allow_pixabay=(px_total < max_px))
-                picks = vision_tournament_pick(vcands, headline, spoken, min_score=6.2, target_object=target_obj)
-                for _, meta, score in picks[:2]:
+                picks = vision_tournament_pick(vcands, headline, spoken, min_score=7.2, target_object=target_obj)
+                for _, meta, score in picks[:3]:
                     if is_sot and meta.get("kind") not in ("youtube", "dailymotion"):
                         continue
                     vp = asset_dir / f"beat_{idx}_{int(time.time())}.mp4"
@@ -3459,18 +3475,19 @@ def run_v4_pipeline(slug: Optional[str], out_dir: Path, publish: bool = False, f
         if not post_bad or (time.time() - t_pipe_start) >= 840.0:
             break
         logger.info("POST_RENDER_REVISION_R%d: healing %d failing beats %s", post_rnd, len(post_bad), [i + 1 for i in post_bad])
+        _min_vb_keep = max(6, int(os.getenv("REEL_MIN_VIDEO_BEATS", "6")))
         for i in post_bad:
             vid_cnt = sum(1 for bx in beats if bx.get("visualType") == "video")
             tobj = str(beats[i].get("targetObject") or "").strip()
             broll_q = str(beats[i].get("brollQuery") or "").strip()
             if post_rnd == 2:
                 beats[i]["visualQuery"] = f"{broll_q or tobj or _h_short} real photo".strip()
-                if beats[i].get("visualType") != "video" or vid_cnt > 2:
+                if beats[i].get("visualType") != "video" or vid_cnt > _min_vb_keep:
                     beats[i]["mediaRole"] = "real_news_photo"
             else:
                 if tobj:
                     beats[i]["visualQuery"] = f"{tobj} photography".strip()
-                if beats[i].get("visualType") == "video" and vid_cnt > 4:
+                if beats[i].get("visualType") == "video" and vid_cnt > _min_vb_keep:
                     beats[i]["mediaRole"] = "real_news_photo"
         beats, media_stats, _ = source_and_verify_media_v4(
             art, beats, job_id, sb["mood"], only_indices=post_bad, seen_hashes=seen_hashes, seen_vids=seen_vids, skip_story_pool=True

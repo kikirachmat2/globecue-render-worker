@@ -38,7 +38,7 @@ concurrency:
 jobs:
   render-reel:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
@@ -115,7 +115,7 @@ jobs:
           PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
           REEL_LOW_RAM_720P: "0"
           REEL_FFMPEG_PRESET: "veryfast"
-          REEL_SKIP_YOUTUBE: "0"
+          REEL_SKIP_YOUTUBE: "1"
           REEL_MAX_VIDEO_BEATS: "10"
           REEL_MIN_VIDEO_BEATS: "6"
           REEL_MIN_REAL_VIDEO_BEATS: "4"

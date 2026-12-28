@@ -204,11 +204,16 @@ def search_real_video_candidates(
             except Exception:
                 pass
 
-    if len(cands) >= 3:
-        return cands[:6]
+    if len(cands) >= 5:
+        return cands[:8]
 
-    # Tier 3: NASA HD Video Library (keyless, fast)
-    if len(cands) < 3 and kw_list:
+    # Tier 3: NASA HD Video Library (STRICTLY gated to science/space/climate/weather queries)
+    _nasa_ok = bool(re.search(
+        r"\b(nasa|space|rocket|satellite|planet|mars|moon|orbit|earth|climate|ocean|weather|solar|star|galaxy|telescope|astronaut|launch|science|atmosphere|wildfire|hurricane)\b",
+        f"{query} {broll_query}",
+        re.I,
+    ))
+    if _nasa_ok and len(cands) < 5 and kw_list:
         try:
             nr = requests.get("https://images-api.nasa.gov/search", params={"q": " ".join(kw_list), "media_type": "video", "page_size": 3}, timeout=5)
             if nr.status_code == 200:
@@ -253,11 +258,11 @@ def search_real_video_candidates(
         except Exception:
             pass
 
-    if len(cands) >= 3:
-        return cands[:6]
+    if len(cands) >= 5:
+        return cands[:8]
 
     # Tier 3b: PeerTube / SepiaSearch (federated real news/doc video, keyless)
-    if len(cands) < 3 and q_clean:
+    if len(cands) < 5 and q_clean:
         try:
             pt = requests.get(
                 "https://sepiasearch.org/api/v1/search/videos",
