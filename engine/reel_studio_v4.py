@@ -409,6 +409,34 @@ def select_best_daily_story(slug: Optional[str] = None, publish: bool = False, f
             return None
 
     recent_slugs = {str(r.get("slug") or "") for r in runs[-20:]} | set(_SESSION_TRIED_SLUGS)
+    lyra_dir: Dict[str, Any] = {}
+    try:
+        from reel_vault import load_reel_vault
+        _v = load_reel_vault()
+        _now_ts = time.time()
+        for _it in (_v.get("items") or []):
+            _sl = str(_it.get("slug") or "").strip()
+            _st = str(_it.get("status") or "")
+            if not _sl:
+                continue
+            if _st in ("READY", "PUBLISHING", "PUBLISHED"):
+                recent_slugs.add(_sl)
+            elif _st == "REJECTED":
+                _upd = float(_it.get("updated_at") or _it.get("created_at") or _now_ts)
+                if (_now_ts - _upd) < (7 * 86400):
+                    recent_slugs.add(_sl)
+    except Exception:
+        pass
+    try:
+        _bucket = os.getenv("GLOBECUE_STORAGE_BUCKET", "globecue-media").strip() or "globecue-media"
+        _dr = requests.get(f"{sb_url}/storage/v1/object/public/{_bucket}/reels/state/lyra_reel_directive.json?t={int(time.time())}", timeout=6)
+        if _dr.status_code == 200 and isinstance(_dr.json(), dict):
+            lyra_dir = _dr.json()
+            for _bs in (lyra_dir.get("blocked_slugs") or []):
+                if _bs:
+                    recent_slugs.add(str(_bs).strip())
+    except Exception:
+        pass
     perf_lines = []
     for r in runs[-30:]:
         ins = r.get("insights") or {}
@@ -447,6 +475,10 @@ def select_best_daily_story(slug: Optional[str] = None, publish: bool = False, f
         fresh = [a for a in rows if str(a.get("slug") or "") not in recent_slugs]
         if fresh:
             rows = fresh
+        pref = [str(s) for s in (lyra_dir.get("preferred_slugs") or []) if s]
+        if pref:
+            pref_rank = {s: idx for idx, s in enumerate(pref)}
+            rows.sort(key=lambda a: pref_rank.get(str(a.get("slug") or ""), 999))
 
     picked = rows[0]
     daily_segment = _pick_daily_segment(runs, override=segment)
@@ -508,6 +540,15 @@ def select_best_daily_story(slug: Optional[str] = None, publish: bool = False, f
                 zura_lessons.append(s_ls)
     recent_lessons = (insight_lessons[:3] + zura_lessons[:2])[:5]
 
+    source_url = ""
+    for _src in (picked.get("sources") or []):
+        _u = str(_src.get("url") if isinstance(_src, dict) else _src or "").strip()
+        if _u.startswith("https://"):
+            source_url = _u
+            break
+    if source_url:
+        os.environ["_GC_ACTIVE_ARTICLE_URL"] = source_url
+
     return {
         "slug": picked.get("slug") or "latest-news",
         "headline": _clean_text(picked.get("title")),
@@ -516,9 +557,11 @@ def select_best_daily_story(slug: Optional[str] = None, publish: bool = False, f
         "rubric": daily_segment,
         "hero_image_url": picked.get("hero_image_url") or "",
         "credit": _clean_text(picked.get("hero_credit") or "Photo: GlobeCue"),
+        "source_url": source_url,
+        "winning_hook_archetype": str(lyra_dir.get("winning_hook_archetype") or ""),
         "body": f"{body_text}\n\nAdditional verified reporting:\n{extra_ctx}\n{history_ctx}".strip(),
         "key_figures": picked.get("key_figures") or [],
-        "recent_lessons": recent_lessons,
+        "recent_lessons": (list(lyra_dir.get("active_lessons") or []) + recent_lessons)[:5],
     }
 
 
@@ -2210,13 +2253,8 @@ def _download_and_verify_video(
         )
         vres = _call_gemini_json(vprompt, inline_parts=[{"inline_data": {"mime_type": "image/jpeg", "data": b64}}]) or _call_openrouter_vision_json(vprompt, [b64])
         if vres is None:
-            from PIL import ImageStat
-            with Image.open(io.BytesIO(filmstrip_for_vision)) as _fim:
-                _fst = ImageStat.Stat(_fim.convert("L"))
-                _fmean, _fstd = float(_fst.mean[0]), float(_fst.stddev[0])
-            if iw < 960 or _fstd < 18.0 or _fmean < 15.0 or _fmean > 245.0:
-                raw_mp4.unlink(missing_ok=True)
-                return None
+            raw_mp4.unlink(missing_ok=True)
+            return None
         elif (
             not vres.get("approved")
             or vres.get("visual_matches_narration") is False
@@ -2779,7 +2817,9 @@ def render_remotion(comp_id: str, props: Dict[str, Any], out_path: Path, is_stil
     if is_still:
         cmd = ["npx", "remotion", "still", "src/index.ts", comp_id, str(out_path), f"--props={props_file}", "--gl=angle"]
     else:
-        cmd = ["npx", "remotion", "render", "src/index.ts", comp_id, str(out_path), f"--props={props_file}", f"--concurrency={min(4, max(2, os.cpu_count() or 2))}", "--image-format=jpeg", "--jpeg-quality=92", "--crf=18", "--pixel-format=yuv420p", "--gl=angle"]
+        cmd = ["npx", "remotion", "render", "src/index.ts", comp_id, str(out_path), f"--props={props_file}", "--concurrency=75%", "--image-format=jpeg", "--jpeg-quality=92", "--crf=18", "--pixel-format=yuv420p", "--gl=angle"]
+        if sys.platform.startswith("linux"):
+            cmd.append("--enable-multi-process-on-linux=true")
     mac_chrome = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
     if mac_chrome.exists():
         cmd.append(f"--browser-executable={mac_chrome}")
@@ -3093,6 +3133,7 @@ def zura_supreme_verdict_v4(dossier: Dict[str, Any], grid1: Path, grid2: Path, c
         "6. subtitle_and_typography (0-10): Crisp readable karaoke subtitles, clean publisher credits, high coverage.\n"
         "7. viral_watchtime_and_share_pull (0-10): Replay/comment/share impulse for cold audiences.\n"
         "8. follower_conversion_pull (0-15): Sharp authority/takeaway + debate closing that makes viewers follow @globecue.\n"
+        "ANTI-SLOP & IG 2026 CHECK: Penalize em-dashes, 'Not just X, it's Y', 'The result?', 'Why does this matter?', mic-drop closers; reward 3s scroll-stop hook + 1 DM-shareable insight.\n"
         "Set will_attract_viewers_and_followers=true ONLY if hook>=10, follow>=10, footage>=10, zura_score>=80, and hard_ok/media gates justify real organic reach.\n"
         'Return ONLY JSON: {"verdict": "APPROVE_PUBLISH | REJECT_TO_COVER_ONLY", "zura_score": <0..100>, "will_attract_viewers_and_followers": true, "dimensions": {"scroll_stop_hook": <0..15>, "script_retention_and_pacing": <0..15>, "footage_authenticity_and_relevance": <0..15>, "visual_frame_and_composition": <0..10>, "motion_and_effects_craft": <0..10>, "subtitle_and_typography": <0..10>, "viral_watchtime_and_share_pull": <0..10>, "follower_conversion_pull": <0..15>}, "growth_verdict_summary": "...", "hook_audit": "...", "subtitle_audit": "...", "footage_audit": "...", "effects_audit": "...", "top_fix_if_rejected": "...", "reasoning": "...", "lessons_for_memory": ["..."]}'
     )

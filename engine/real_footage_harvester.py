@@ -24,6 +24,11 @@ def harvest_article_media_obscura(source_url: str, timeout: int = 14) -> Dict[st
         import obscura_client
         html = obscura_client.fetch_html(source_url, timeout=timeout)
         if html:
+            for u in re.findall(r'<meta[^>]+property=["\']og:video(?::secure_url)?["\'][^>]+content=["\']([^"\']+)["\']', html, re.I):
+                if u.startswith("http") and not any(b in u.lower() for b in ("pixel", "doubleclick", "analytics")):
+                    out["videos"].append(u)
+            for u in re.findall(r'"contentUrl"\s*:\s*"(https?://[^"]+\.(?:mp4|m3u8)[^"]*)"', html, re.I):
+                out["videos"].append(u)
             for u in re.findall(r'https?://[^"\'\s<>]+\.(?:mp4|m3u8|webm)(?:\?[^"\'\s<>]*)?', html, re.I):
                 if not any(b in u.lower() for b in ("pixel", "doubleclick", "analytics")):
                     out["videos"].append(u)
@@ -48,7 +53,8 @@ _BLOCKED_IMG_DOMAINS = (
     "vectorstock.com", "clipartmax.com", "clipart", "lovepik.com", "pikbest.com",
     "rawpixel.com", "pxfuel.com", "wallpaperflare.com", "peakpx.com",
     "lexica.art", "prompthero.com", "nightcafe.studio",
-    "promeai.pro", "promeai.com", "promeai",
+    "promeai.pro", "promeai.com", "promeai", "dictionary", "merriam-webster",
+    "oxfordlearnersdictionaries", "cambridge.org/dictionary", "padlock",
 )
 
 

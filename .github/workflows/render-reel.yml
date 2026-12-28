@@ -1,4 +1,4 @@
-name: GlobeCue Broadcast Reel Worker (FFmpeg 1080p)
+name: GlobeCue Broadcast Reel Worker (Remotion + FFmpeg 1080p)
 
 on:
   workflow_dispatch:
@@ -46,6 +46,16 @@ jobs:
         with:
           python-version: "3.11"
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: remotion/package-lock.json
+
+      - name: Install Remotion Dependencies
+        working-directory: remotion
+        run: npm ci --no-audit --no-fund
+
       - name: Cache Pip Dependencies
         uses: actions/cache@v4
         with:
@@ -61,7 +71,7 @@ jobs:
       - name: Install System Packages & Fonts
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends ffmpeg fonts-liberation fonts-dejavu-core libsndfile1 espeak-ng fontconfig
+          sudo apt-get install -y -qq --no-install-recommends ffmpeg fonts-liberation fonts-dejavu-core libsndfile1 espeak-ng fontconfig libnss3 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libasound2t64 || true
           sudo mkdir -p /usr/local/share/fonts/globecue
           sudo curl -fsSL --retry 2 -o /usr/local/share/fonts/globecue/PlusJakartaSans-ExtraBold.ttf \
             "https://github.com/tokotype/PlusJakartaSans/raw/master/fonts/ttf/PlusJakartaSans-ExtraBold.ttf" || true
@@ -95,7 +105,7 @@ jobs:
               || rm -f ~/.cache/kokoro/voices-v1.0.bin.tmp
           fi
 
-      - name: Run GlobeCue 1080p FFmpeg Broadcast Reel Pipeline
+      - name: Run GlobeCue 1080p Remotion+FFmpeg Broadcast Reel Pipeline
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
@@ -129,10 +139,10 @@ jobs:
           MODE: ${{ github.event.inputs.mode || 'vault_fill' }}
           ARTICLE_SLUG: ${{ github.event.inputs.article_slug || '' }}
           TARGET_STOCK: ${{ github.event.inputs.target_stock || '3' }}
-          ATTEMPTS: ${{ github.event.inputs.attempts || '2' }}
+          ATTEMPTS: ${{ github.event.inputs.attempts || '1' }}
         run: |
           if [ "$MODE" = "single_slug" ] && [ -n "$ARTICLE_SLUG" ]; then
-            python3 -u engine/reel_studio_v4.py --slug "$ARTICLE_SLUG" --engine ffmpeg --out-dir /tmp/reel_out
+            python3 -u engine/reel_studio_v4.py --slug "$ARTICLE_SLUG" --engine remotion --out-dir /tmp/reel_out
           else
-            python3 -u engine/reel_studio_v4.py --vault-fill --engine ffmpeg --target-stock "${TARGET_STOCK:-3}" --attempts "${ATTEMPTS:-2}" --out-dir /tmp/reel_out
+            python3 -u engine/reel_studio_v4.py --vault-fill --engine remotion --target-stock "${TARGET_STOCK:-3}" --attempts "${ATTEMPTS:-1}" --out-dir /tmp/reel_out
           fi
