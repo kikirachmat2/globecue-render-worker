@@ -218,7 +218,13 @@ def _render_hook_overlay(props: Dict[str, Any], out_png: Path) -> Path:
     return out_png
 
 
-def _render_credit_overlay(courtesy: str, out_png: Path, stat_text: str = "", rubric: str = "DAILY NEWS") -> Path:
+def _render_credit_overlay(
+    courtesy: str,
+    out_png: Path,
+    stat_text: str = "",
+    stat_label: str = "",
+    rubric: str = "DAILY NEWS",
+) -> Path:
     """Render minimal Universal Safe-Zone bottom-right credit + optional Act 3 Stat Callout."""
     img = Image.new("RGBA", (spec.WIDTH, spec.HEIGHT), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
@@ -234,12 +240,16 @@ def _render_credit_overlay(courtesy: str, out_png: Path, stat_text: str = "", ru
         d.text((x, y), txt[:44], font=fc, fill=(203, 213, 225, 235))
 
     if stat_text:
-        d.rounded_rectangle([64, 1030, 580, 1175], radius=6, fill=(*OBS_BG, 215))
-        for y in range(1048, 1158):
-            t = (y - 1048) / 110.0
+        has_lbl = bool(str(stat_label or "").strip())
+        box_h = 165 if has_lbl else 145
+        d.rounded_rectangle([64, 1020, 620, 1020 + box_h], radius=6, fill=(*OBS_BG, 215))
+        for y in range(1038, 1020 + box_h - 17):
+            t = (y - 1038) / max(1.0, float(box_h - 55))
             col = (int(acc[0] * (1 - t) + 39 * t), int(acc[1] * (1 - t) + 39 * t), int(acc[2] * (1 - t) + 42 * t), 255)
             d.line([(82, y), (84, y)], fill=col)
-        d.text((104, 1046), stat_text[:18], font=_load_font(54, extrabold=True), fill=(*acc, 255))
+        d.text((104, 1034), stat_text[:18], font=_load_font(54, extrabold=True), fill=(*acc, 255))
+        if has_lbl:
+            d.text((106, 1102), str(stat_label).strip()[:32].upper(), font=_load_font(20, mono=True), fill=(226, 232, 240, 245))
 
     img.save(out_png, "PNG")
     return out_png
@@ -349,12 +359,16 @@ def render_broadcast_reel_ffmpeg(
             hook_rgba = _hk_im.convert("RGBA")
 
         seg_paths: List[Path] = []
+        prev_act: Optional[int] = None
         for idx, b in enumerate(beats):
             start_sec = float(b.get("startSec") or 0.0)
             start_f = round(start_sec * fps)
             end_f = round(float(b.get("endSec") or 0.0) * fps)
             n_frames = max(int(fps * 0.5), end_f - start_f)
             dur = n_frames / float(fps)
+            cur_act = int(b.get("act") or 1)
+            is_act_change = prev_act is not None and cur_act != prev_act
+            prev_act = cur_act
 
             rel = str(b.get("mediaUrl") or props.get("coverImage") or "")
             media_p = Path(rel) if Path(rel).is_absolute() else (public_dir / rel)
@@ -376,8 +390,9 @@ def render_broadcast_reel_ffmpeg(
                 ov_im = Image.alpha_composite(ov_im, hook_rgba)
             courtesy = str(b.get("courtesy") or "").strip()
             stat_txt = str(b.get("overlayStat") or "").strip()
+            stat_lbl = str(b.get("overlayStatLabel") or "").strip()
             if courtesy or stat_txt:
-                cred_png = _render_credit_overlay(courtesy, tmp / f"cred_{idx:02d}.png", stat_text=stat_txt, rubric=rubric)
+                cred_png = _render_credit_overlay(courtesy, tmp / f"cred_{idx:02d}.png", stat_text=stat_txt, stat_label=stat_lbl, rubric=rubric)
                 with Image.open(cred_png) as _c_im:
                     ov_im = Image.alpha_composite(ov_im, _c_im.convert("RGBA"))
             if low_720:
@@ -387,10 +402,12 @@ def render_broadcast_reel_ffmpeg(
                 ov_png = tmp / f"ov_{idx:02d}.png"
                 ov_im.save(ov_png, format="PNG")
                 in_args = ["-stream_loop", "-1", "-i", str(media_p)]
+                grade_f = "" if low_720 else ",eq=contrast=1.05:saturation=1.08:brightness=0.01"
+                fade_f = ",fade=t=in:st=0:d=0.14" if (not low_720 and is_act_change) else ""
                 vf = (
                     f"scale={out_w}:{out_h}:force_original_aspect_ratio=increase,"
                     f"crop={out_w}:{out_h}:(iw-{out_w})*{fx_frac:.4f}:(ih-{out_h})*{fy_frac:.4f},"
-                    f"fps={fps},format=yuv420p"
+                    f"fps={fps}{grade_f}{fade_f},format=yuv420p"
                 )
                 fc_seg = f"[0:v]{vf}[base];[base][1:v]overlay=0:0,format=yuv420p[v]"
                 cmd_seg = [
@@ -399,7 +416,7 @@ def render_broadcast_reel_ffmpeg(
                     "-c:v", "libx264", "-preset", preset, "-crf", "24", "-threads", ff_threads,
                     str(seg_mp4),
                 ]
-            else:
+            elif low_720:
                 comp_jpg = tmp / f"comp_{idx:02d}.jpg"
                 with Image.open(media_p) as _pim:
                     _pim_fit = ImageOps.fit(_pim.convert("RGB"), (out_w, out_h), method=fit_resample, centering=(fx_frac, fy_frac)).convert("RGBA")
@@ -407,6 +424,34 @@ def render_broadcast_reel_ffmpeg(
                 cmd_seg = [
                     "ffmpeg", "-y", "-loop", "1", "-i", str(comp_jpg), "-frames:v", str(n_frames), "-r", str(fps),
                     "-vf", "format=yuv420p", "-an",
+                    "-c:v", "libx264", "-preset", preset, "-crf", "24", "-threads", ff_threads,
+                    str(seg_mp4),
+                ]
+            else:
+                # Full 1080p mandatory Ken Burns motion + broadcast grade on photo beats
+                ov_png = tmp / f"ov_{idx:02d}.png"
+                ov_im.save(ov_png, format="PNG")
+                kb_jpg = tmp / f"photo_ov_{idx:02d}.jpg"
+                os_w, os_h = int(round(out_w * 1.12)), int(round(out_h * 1.12))
+                with Image.open(media_p) as _pim:
+                    _base_im = ImageOps.fit(_pim.convert("RGB"), (os_w, os_h), method=Image.Resampling.LANCZOS, centering=(fx_frac, fy_frac))
+                    _base_im = ImageEnhance.Sharpness(ImageEnhance.Contrast(_base_im).enhance(1.06)).enhance(1.08)
+                    _base_im.save(kb_jpg, format="JPEG", quality=92)
+                mot = str(b.get("motion") or ("zoom_in", "zoom_out", "pan_left", "pan_right")[idx % 4])
+                n_den = max(1, n_frames - 1)
+                if mot == "zoom_out":
+                    zp = f"zoompan=z='1.09-0.09*(on/{n_den})':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={n_frames}:s={out_w}x{out_h}:fps={fps}"
+                elif mot == "pan_left":
+                    zp = f"zoompan=z='1.08':x='(iw-iw/zoom)*(1-on/{n_den})':y='ih/2-(ih/zoom/2)':d={n_frames}:s={out_w}x{out_h}:fps={fps}"
+                elif mot == "pan_right":
+                    zp = f"zoompan=z='1.08':x='(iw-iw/zoom)*(on/{n_den})':y='ih/2-(ih/zoom/2)':d={n_frames}:s={out_w}x{out_h}:fps={fps}"
+                else:
+                    zp = f"zoompan=z='1.0+0.09*(on/{n_den})':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={n_frames}:s={out_w}x{out_h}:fps={fps}"
+                fade_f = ",fade=t=in:st=0:d=0.14" if is_act_change else ""
+                fc_seg = f"[0:v]{zp}{fade_f},format=yuv420p[base];[base][1:v]overlay=0:0,format=yuv420p[v]"
+                cmd_seg = [
+                    "ffmpeg", "-y", "-i", str(kb_jpg), "-i", str(ov_png), "-frames:v", str(n_frames), "-r", str(fps),
+                    "-filter_complex", fc_seg, "-map", "[v]", "-an",
                     "-c:v", "libx264", "-preset", preset, "-crf", "24", "-threads", ff_threads,
                     str(seg_mp4),
                 ]

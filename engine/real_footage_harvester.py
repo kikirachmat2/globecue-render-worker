@@ -107,22 +107,38 @@ def search_real_photos_multi(query: str, max_results: int = 10) -> List[Dict[str
     return out[:max_results]
 
 
-def fast_slice_direct_video(url: str, out_mp4: Path, target_dur: float = 6.5, start_sec: float = 4.0) -> bool:
-    """Fast HTTP range-request slice + 2-vCPU normalize (min(1280,iw), veryfast, crf 21)."""
+def fast_slice_direct_video(
+    url: str,
+    out_mp4: Path,
+    target_dur: float = 6.5,
+    start_sec: float = 4.0,
+    extra_headers: Optional[str] = None,
+) -> bool:
+    """Fast HTTP/HLS range-request slice + adaptive CPU normalize."""
     out_mp4.parent.mkdir(parents=True, exist_ok=True)
     preset = os.getenv("REEL_FFMPEG_PRESET", "ultrafast").strip() or "ultrafast"
     low_720 = os.getenv("REEL_LOW_RAM_720P", "1") == "1"
     vf_s = "scale='min(720,iw)':-2,fps=24" if low_720 else "scale='min(1280,iw)':-2,fps=30"
     crf_s = "24" if low_720 else "21"
-    for ss in (1.0, 0.0):
+    threads_s = "2" if low_720 else "0"
+    timeout_s = 15 if low_720 else 30
+    ua = "GlobeCueNewsBot/1.0 (https://globecue.tech)"
+    hdr_args: List[str] = []
+    if "dailymotion" in url.lower() or "dmcdn" in url.lower():
+        ua = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        hdr_args = ["-headers", extra_headers or "Referer: https://www.dailymotion.com/\r\nOrigin: https://www.dailymotion.com\r\n"]
+    elif extra_headers:
+        hdr_args = ["-headers", extra_headers]
+    for ss in (start_sec, 1.5, 0.0):
         try:
             cmd = [
-                "ffmpeg", "-y", "-rw_timeout", "6000000", "-ss", f"{ss:.2f}", "-i", url, "-t", f"{target_dur:.2f}",
+                "ffmpeg", "-y", "-rw_timeout", "10000000", "-user_agent", ua, *hdr_args,
+                "-ss", f"{ss:.2f}", "-i", url, "-t", f"{target_dur:.2f}",
                 "-an", "-vf", vf_s,
-                "-c:v", "libx264", "-preset", preset, "-crf", crf_s, "-threads", "2", "-pix_fmt", "yuv420p",
+                "-c:v", "libx264", "-preset", preset, "-crf", crf_s, "-threads", threads_s, "-pix_fmt", "yuv420p",
                 str(out_mp4),
             ]
-            r = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15, check=False)
+            r = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=timeout_s, check=False)
             if r.returncode == 0 and out_mp4.exists() and out_mp4.stat().st_size > 25_000:
                 return True
         except Exception:
@@ -156,30 +172,37 @@ def search_real_video_candidates(
             except Exception:
                 pass
 
-    # Tier 2: Internet Archive Direct HD MP4 (verified 200 OK on VPS)
+    # Tier 2: Internet Archive Direct HD MP4 (3 keywords first, fallback to 2 keywords)
     if kw_list:
-        try:
-            terms = " AND ".join(kw_list)
-            aq = f'mediatype:movies AND title:({terms}) AND format:"MPEG4" AND year:[2019 TO 2026] AND -collection:tvarchive AND -collection:speedruns AND -collection:classic_cartoons'
-            ar = requests.get("https://archive.org/advancedsearch.php", params={"q": aq, "fl[]": ["identifier", "title"], "rows": 4, "output": "json"}, timeout=5)
-            if ar.status_code == 200:
-                for doc in ((ar.json().get("response") or {}).get("docs") or [])[:3]:
-                    ident = str(doc.get("identifier") or "")
-                    vid = f"ia_{ident}"
-                    if not ident or vid in seen_vids:
-                        continue
-                    meta_r = requests.get(f"https://archive.org/metadata/{ident}/files", timeout=5)
-                    if meta_r.status_code != 200:
-                        continue
-                    mp4s = [f["name"] for f in (meta_r.json().get("result") or []) if str(f.get("name") or "").lower().endswith(".mp4")]
-                    if not mp4s:
-                        continue
-                    vurl = f"https://archive.org/download/{ident}/{quote(mp4s[0])}"
-                    tr = requests.get(f"https://archive.org/services/img/{ident}", timeout=5)
-                    if tr.status_code == 200 and len(tr.content) > 4000:
-                        cands.append((tr.content, {"kind": "direct_mp4", "vid": vid, "url": vurl, "courtesy": "Video Courtesy: Internet Archive"}))
-        except Exception:
-            pass
+        term_candidates = [" AND ".join(kw_list)]
+        if len(kw_list) >= 2:
+            t2 = " AND ".join(kw_list[:2])
+            if t2 != term_candidates[0]:
+                term_candidates.append(t2)
+        for terms in term_candidates:
+            if cands:
+                break
+            try:
+                aq = f'mediatype:movies AND title:({terms}) AND format:"MPEG4" AND year:[2019 TO 2026] AND -collection:tvarchive AND -collection:speedruns AND -collection:classic_cartoons'
+                ar = requests.get("https://archive.org/advancedsearch.php", params={"q": aq, "fl[]": ["identifier", "title"], "rows": 4, "output": "json"}, timeout=5)
+                if ar.status_code == 200:
+                    for doc in ((ar.json().get("response") or {}).get("docs") or [])[:3]:
+                        ident = str(doc.get("identifier") or "")
+                        vid = f"ia_{ident}"
+                        if not ident or vid in seen_vids:
+                            continue
+                        meta_r = requests.get(f"https://archive.org/metadata/{ident}/files", timeout=5)
+                        if meta_r.status_code != 200:
+                            continue
+                        mp4s = [f["name"] for f in (meta_r.json().get("result") or []) if str(f.get("name") or "").lower().endswith(".mp4")]
+                        if not mp4s:
+                            continue
+                        vurl = f"https://archive.org/download/{ident}/{quote(mp4s[0])}"
+                        tr = requests.get(f"https://archive.org/services/img/{ident}", timeout=5)
+                        if tr.status_code == 200 and len(tr.content) > 4000:
+                            cands.append((tr.content, {"kind": "direct_mp4", "vid": vid, "url": vurl, "courtesy": "Video Courtesy: Internet Archive"}))
+            except Exception:
+                pass
 
     if len(cands) >= 3:
         return cands[:6]

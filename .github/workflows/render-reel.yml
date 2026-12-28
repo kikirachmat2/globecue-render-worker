@@ -77,7 +77,7 @@ jobs:
       - name: Install Python Dependencies
         run: |
           python3 -m pip install -q --upgrade pip
-          pip install -q curl_cffi edge-tts kokoro-onnx soundfile requests python-dotenv pillow opencv-python-headless scenedetect ftfy tldextract ddgs yt-dlp
+          pip install -q "yt-dlp[default,curl-cffi]" curl_cffi edge-tts kokoro-onnx soundfile requests python-dotenv pillow opencv-python-headless scenedetect ftfy tldextract ddgs
 
       - name: Download Kokoro-82M Models (if not cached)
         run: |
@@ -115,7 +115,12 @@ jobs:
           PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
           REEL_LOW_RAM_720P: "0"
           REEL_FFMPEG_PRESET: "veryfast"
-          REEL_SKIP_YOUTUBE: "1"
+          REEL_SKIP_YOUTUBE: "0"
+          REEL_MAX_VIDEO_BEATS: "10"
+          REEL_MIN_VIDEO_BEATS: "6"
+          REEL_MIN_REAL_VIDEO_BEATS: "4"
+          REEL_MAX_PIXABAY_BEATS: "2"
+          REEL_MAX_PHOTO_BEATS: "6"
           REEL_PRE_HEAL_ROUNDS: "2"
           REEL_VAULT_TG_NOTIFY: "0"
           GITHUB_RUN_ID: ${{ github.run_id }}

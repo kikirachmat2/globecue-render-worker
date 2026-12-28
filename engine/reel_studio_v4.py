@@ -55,6 +55,7 @@ load_dotenv(BASE_DIR.parent / "Personal AI" / ".env", override=False)
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 logger = logging.getLogger("ReelStudioV4")
 _DEAD_PROVIDERS: set[str] = set()
+_PROVIDER_FAILS: Dict[str, int] = {}
 if os.getenv("REEL_SKIP_YOUTUBE", "1") == "1":
     _DEAD_PROVIDERS.add("youtube")
 import reel_template_spec as _tmpl_spec
@@ -779,6 +780,103 @@ def create_and_audit_storyboard_v4(article: Dict[str, Any], prev_feedback: str =
     except Exception as e:
         logger.warning("STYLOMETRY_GATE_FALLBACK: %s", e)
     draft["stylometry"] = stylo
+
+    # QC Stage 1: Pre-Production Viral Script, Hook & Growth Critic (auto-upgrades up to 2 rounds)
+    script_qc: Dict[str, Any] = {
+        "hook_scroll_stop": 0,
+        "narrative_retention": 0,
+        "subtitle_punchiness": 0,
+        "follow_and_share_trigger": 0,
+        "video_ratio_plan": sum(1 for bx in draft["beats"] if bx.get("mediaRole") in ("real_news_video", "broll_video", "sot_clip")),
+        "human_score": int(stylo.get("human_score") or 0),
+        "passed": False,
+        "notes": "",
+    }
+    try:
+        from stylometry_gate import evaluate_human_prose, clean_prose_punctuation
+        for _sq_rnd in range(3):
+            vid_plan = sum(1 for bx in draft["beats"] if bx.get("mediaRole") in ("real_news_video", "broll_video", "sot_clip"))
+            pho_plan = sum(1 for bx in draft["beats"] if bx.get("mediaRole") == "real_news_photo")
+            slim_beats = [
+                {"idx": i, "act": bx.get("act"), "role": bx.get("mediaRole"), "brollQuery": bx.get("brollQuery"), "spokenText": bx.get("spokenText")}
+                for i, bx in enumerate(draft["beats"])
+            ]
+            sq_prompt = (
+                "You are a ruthless short-form growth editor (Reels/TikTok/Shorts) auditing a script BEFORE rendering.\n"
+                f"Headline: {title}\nRubric: {rubric}\nPlanned ratios: video_beats={vid_plan}, photo_beats={pho_plan}\n"
+                f"BEATS: {json.dumps(slim_beats, ensure_ascii=False)}\n"
+                "Score strictly 1-10:\n"
+                "- hook_scroll_stop: Will a cold scroller STOP in 0-3s? (Beat 1 shock/stakes/curiosity gap, zero newsroom filler)\n"
+                "- narrative_retention: Do acts 2-4 hold tension with open loops & zero dry Wikipedia summary tone?\n"
+                "- subtitle_punchiness: Are phrases crisp, spoken-out-loud friendly for 2-4 word karaoke subtitles?\n"
+                "- follow_and_share_trigger: Does Act 5 leave a sharp takeaway/debate that earns comments, shares & new follows?\n"
+                'Return ONLY JSON: {"hook_scroll_stop": <1..10>, "narrative_retention": <1..10>, "subtitle_punchiness": <1..10>, "follow_and_share_trigger": <1..10>, "weak_indices": [<0-based>], "upgrade_instructions": "short specific critique"}'
+            )
+            sq_res = _call_gemini_json(sq_prompt) or _call_groq_json(sq_prompt, model="openai/gpt-oss-120b") or {}
+            h_sc = int(sq_res.get("hook_scroll_stop") or 0)
+            r_sc = int(sq_res.get("narrative_retention") or 0)
+            s_sc = int(sq_res.get("subtitle_punchiness") or 0)
+            f_sc = int(sq_res.get("follow_and_share_trigger") or 0)
+            script_now = " ".join(bx.get("spokenText", "") for bx in draft["beats"] if not bx.get("isSot")).strip()
+            stylo = evaluate_human_prose(script_now, profile="en_broadcast_reel", min_score=82)
+            hs_now = int(stylo.get("human_score") or 0)
+            script_qc = {
+                "hook_scroll_stop": h_sc,
+                "narrative_retention": r_sc,
+                "subtitle_punchiness": s_sc,
+                "follow_and_share_trigger": f_sc,
+                "video_ratio_plan": vid_plan,
+                "photo_ratio_plan": pho_plan,
+                "human_score": hs_now,
+                "passed": bool(h_sc >= 8 and r_sc >= 8 and f_sc >= 8 and s_sc >= 7 and hs_now >= 82 and vid_plan >= 8),
+                "notes": str(sq_res.get("upgrade_instructions") or "")[:220],
+            }
+            if script_qc["passed"] or _sq_rnd == 2:
+                break
+            non_sot = [i for i, bx in enumerate(draft["beats"]) if not bx.get("isSot")]
+            up_prompt = (
+                "Upgrade ONLY weak spokenText beats (and Beat 1 hook if weak) to score >= 8/10 on hook scroll-stop, retention, subtitle punchiness, and follow/share trigger.\n"
+                f"CRITIQUE: {script_qc['notes']}\n"
+                f"FACTS SUMMARY: {summary[:400]}\n"
+                "RULES: Keep exact beat count, exact indices, 125-152 total words, 5-16 words/beat ending with . ! or ?, zero AI cliches, zero em-dashes, preserve facts strictly.\n"
+                f"BEATS: {json.dumps([{'idx': i, 'act': draft['beats'][i].get('act'), 'spokenText': draft['beats'][i].get('spokenText')} for i in non_sot], ensure_ascii=False)}\n"
+                'Return ONLY JSON: {"debate_question": "...", "beats": [{"idx": 0, "spokenText": "..."}]}'
+            )
+            up_res = _call_gemini_json(up_prompt) or _call_groq_json(up_prompt, model="openai/gpt-oss-120b") or {}
+            up_map = {
+                int(x["idx"]): clean_prose_punctuation(_clean_text(x.get("spokenText") or ""))
+                for x in (up_res.get("beats") or [])
+                if isinstance(x, dict) and "idx" in x and x.get("spokenText")
+            }
+            if up_map:
+                cand_beats = [dict(bx) for bx in draft["beats"]]
+                for i in non_sot:
+                    if i in up_map and up_map[i]:
+                        tx = up_map[i]
+                        if tx[-1] not in ".!?":
+                            tx += "."
+                        cand_beats[i]["spokenText"] = tx
+                cand_wc = sum(len(str(bx.get("spokenText") or "").split()) for bx in cand_beats)
+                if 118 <= cand_wc <= 160:
+                    draft["beats"] = cand_beats
+                    if up_res.get("debate_question"):
+                        draft["debate_question"] = _clean_text(up_res["debate_question"])
+                    draft["narration_script"] = " ".join(bx.get("spokenText", "") for bx in draft["beats"] if not bx.get("isSot")).strip()
+    except Exception as e:
+        logger.warning("SCRIPT_VIRAL_QC_FALLBACK: %s", e)
+    draft["script_qc"] = script_qc
+    draft["stylometry"] = stylo
+    logger.info(
+        "SCRIPT_VIRAL_QC: hook=%s retention=%s subtitle=%s follow=%s vid_plan=%s human=%s passed=%s notes=%s",
+        script_qc.get("hook_scroll_stop"),
+        script_qc.get("narrative_retention"),
+        script_qc.get("subtitle_punchiness"),
+        script_qc.get("follow_and_share_trigger"),
+        script_qc.get("video_ratio_plan"),
+        script_qc.get("human_score"),
+        script_qc.get("passed"),
+        str(script_qc.get("notes") or "")[:120],
+    )
     logger.info(
         "DIRECTOR_STORYBOARD_READY: beats=%d words=%d mood=%s human_score=%s",
         len(draft["beats"]),
@@ -1726,29 +1824,43 @@ def _gather_video_candidates(query: str, broll_query: str, mood: str, role: str,
         except Exception:
             pass
 
-    # 3. Dailymotion (unfiltered + news, no channel lock)
-    if len(serper_cands) < 3 and "dailymotion" not in _DEAD_PROVIDERS:
-      try:
-        dm = requests.get(
-            "https://api.dailymotion.com/videos",
-            params={"search": query[:60], "flags": "no_live", "fields": "id,title,owner.screenname,duration,thumbnail_480_url", "limit": 8, "sort": "relevance"},
-            timeout=10,
-        )
-        if dm.status_code == 200:
-            for v in dm.json().get("list") or []:
-                vid = str(v.get("id") or "")
-                dur = int(v.get("duration") or 0)
-                turl = str(v.get("thumbnail_480_url") or "")
-                vtitle = _clean_text(v.get("title") or "").lower()
-                if q_tokens and not any(t in vtitle for t in q_tokens):
-                    continue
-                owner = _sanitize_dm_owner(str(v.get("owner.screenname") or ""))
-                if vid and vid not in seen_vids and 15 <= dur <= 900 and turl:
-                    tr = requests.get(turl, timeout=6)
-                    if tr.status_code == 200 and len(tr.content) > 5000:
-                        dm_cands.append((tr.content, {"kind": "dailymotion", "vid": vid, "courtesy": f"Video Courtesy: {owner}"}))
-      except Exception:
-          pass
+    # 3. Dailymotion (unfiltered + news, broader 3-keyword fallback if < 2 hits)
+    if len(serper_cands) < 4 and "dailymotion" not in _DEAD_PROVIDERS:
+        dm_queries = [query[:60]]
+        dm_short = " ".join(re.findall(r"[a-zA-Z0-9]{3,}", query)[:3])
+        if dm_short and dm_short.lower() != query[:60].strip().lower():
+            dm_queries.append(dm_short)
+        dm_bq = " ".join(re.findall(r"[a-zA-Z0-9]{3,}", broll_query or "")[:2])
+        if dm_bq and dm_bq.lower() not in {x.lower() for x in dm_queries}:
+            dm_queries.append(dm_bq)
+        dm_seen_local: set[str] = set()
+        for dm_q in dm_queries:
+            if len(dm_cands) >= 3:
+                break
+            try:
+                dm = requests.get(
+                    "https://api.dailymotion.com/videos",
+                    params={"search": dm_q, "flags": "no_live", "fields": "id,title,owner.screenname,duration,thumbnail_480_url", "limit": 8, "sort": "relevance"},
+                    timeout=10,
+                )
+                if dm.status_code == 200:
+                    for v in dm.json().get("list") or []:
+                        vid = str(v.get("id") or "")
+                        if not vid or vid in seen_vids or vid in dm_seen_local:
+                            continue
+                        dur = int(v.get("duration") or 0)
+                        turl = str(v.get("thumbnail_480_url") or "")
+                        vtitle = _clean_text(v.get("title") or "").lower()
+                        if q_tokens and not any(t in vtitle for t in q_tokens):
+                            continue
+                        owner = _sanitize_dm_owner(str(v.get("owner.screenname") or ""))
+                        if 15 <= dur <= 900 and turl:
+                            tr = requests.get(turl, timeout=6)
+                            if tr.status_code == 200 and len(tr.content) > 5000:
+                                dm_seen_local.add(vid)
+                                dm_cands.append((tr.content, {"kind": "dailymotion", "vid": vid, "courtesy": f"Video Courtesy: {owner}"}))
+            except Exception:
+                pass
 
     # 4. Wikimedia Commons Video API
     if len(serper_cands) < 2:
@@ -1916,14 +2028,70 @@ def _download_and_verify_video(
                     timeout=45, check=True,
                 )
         elif meta["kind"] == "dailymotion":
+            import real_footage_harvester as _rfh
+            dm_ok = False
+            try:
+                mr = requests.get(
+                    f"https://www.dailymotion.com/player/metadata/video/{meta['vid']}",
+                    headers={"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"},
+                    timeout=8,
+                )
+                if mr.status_code == 200:
+                    quals = (mr.json() or {}).get("qualities") or {}
+                    m3u8_url = ""
+                    for qk in ("720", "1080", "480", "auto"):
+                        arr = quals.get(qk) or []
+                        if arr and isinstance(arr[0], dict):
+                            u_cand = str(arr[0].get("url") or "")
+                            if u_cand.startswith("http"):
+                                m3u8_url = u_cand
+                                break
+                    if m3u8_url and not keep_audio:
+                        if _rfh.fast_slice_direct_video(
+                            m3u8_url,
+                            out_mp4,
+                            target_dur=target_dur,
+                            start_sec=4.0,
+                            extra_headers="Referer: https://www.dailymotion.com/\r\nOrigin: https://www.dailymotion.com\r\n",
+                        ):
+                            pr = subprocess.run(
+                                ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=p=0:s=x", str(out_mp4)],
+                                capture_output=True, text=True, timeout=5,
+                            )
+                            parts = pr.stdout.strip().split("x")
+                            iw, ih = (int(parts[0]), int(parts[1])) if len(parts) == 2 else (1280, 720)
+                            if iw >= 480 and ih >= 270 and (iw / max(1, ih)) <= 2.35:
+                                mid_jpg = out_mp4.with_suffix(".mid.jpg")
+                                subprocess.run(["ffmpeg", "-y", "-ss", "1.5", "-i", str(out_mp4), "-vframes", "1", str(mid_jpg)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=8)
+                                geom_res = {"width": iw, "height": ih, "aspectRatio": round(iw / max(1, ih), 3), "orientation": "landscape" if iw >= ih else "portrait", "focalPoint": [50, 40], "hasFace": False, "cropSafe9x16": True}
+                                if mid_jpg.exists():
+                                    mb = mid_jpg.read_bytes()
+                                    g = _analyze_image_geometry(mb)
+                                    geom_res["focalPoint"] = g.get("focalPoint", [50, 40])
+                                    geom_res["hasFace"] = bool(g.get("hasFace", False))
+                                    _generate_ambient_backdrop(mb, bg_jpg)
+                                    mid_jpg.unlink(missing_ok=True)
+                                _PROVIDER_FAILS["dailymotion"] = 0
+                                return geom_res
+                            out_mp4.unlink(missing_ok=True)
+            except Exception:
+                pass
             dm_url = f"https://www.dailymotion.com/video/{meta['vid']}"
             fmt = "best[height<=1080][height>=480]/best[height<=1080]/best"
             dm_extra = ["--remux-video", "mp4", "--force-overwrites"]
-            try:
-                subprocess.run(["yt-dlp", "--impersonate", "chrome", "--download-sections", "*00:00:04-00:00:26", *dm_extra, dm_url, "-f", fmt, "-o", str(raw_mp4), "--quiet"], timeout=25, check=True)
-            except Exception:
-                _DEAD_PROVIDERS.add("dailymotion")
-                raw_mp4.unlink(missing_ok=True)
+            for extra_flags in ([], ["--impersonate", "chrome"]):
+                try:
+                    subprocess.run(["yt-dlp", *extra_flags, "--download-sections", "*00:00:04-00:00:26", *dm_extra, dm_url, "-f", fmt, "-o", str(raw_mp4), "--quiet"], timeout=35, check=True)
+                    if raw_mp4.exists() and raw_mp4.stat().st_size > 40_000:
+                        dm_ok = True
+                        _PROVIDER_FAILS["dailymotion"] = 0
+                        break
+                except Exception:
+                    raw_mp4.unlink(missing_ok=True)
+            if not dm_ok:
+                _PROVIDER_FAILS["dailymotion"] = _PROVIDER_FAILS.get("dailymotion", 0) + 1
+                if _PROVIDER_FAILS["dailymotion"] >= 4:
+                    _DEAD_PROVIDERS.add("dailymotion")
                 return None
         elif meta["kind"] == "archive":
             mr = requests.get(f"https://archive.org/metadata/{meta['ident']}/files", timeout=10)
@@ -2128,6 +2296,7 @@ def _gather_photo_candidates(
     seen_hashes: set,
     broll_query: str = "",
     skip_story_pool: bool = False,
+    allow_pixabay: bool = True,
 ) -> List[Tuple[bytes, Dict[str, Any]]]:
     cands: List[Tuple[bytes, Dict[str, Any]]] = []
     # 1. Tavily news images (up to 2)
@@ -2173,9 +2342,9 @@ def _gather_photo_candidates(
         except Exception:
             pass
 
-    # 3. Pixabay real photography (up to 2, whenever len(cands) < 5)
+    # 3. Pixabay real photography (strictly gated by combined Pixabay cap)
     pkey = os.getenv("PIXABAY_API_KEY", "").strip()
-    if pkey and len(cands) < 5:
+    if allow_pixabay and pkey and len(cands) < 5:
         img_ban = {"illustration", "vector", "3d", "cgi", "cartoon", "ai generated", "drawing", "clipart"}
         px_queries: List[str] = []
         for raw_pq in (query[:60], (broll_query or "")[:60], " ".join(re.findall(r"[a-zA-Z]{3,}", broll_query or query)[:2])):
@@ -2327,13 +2496,18 @@ def source_and_verify_media_v4(
         )
         picked_ok = False
 
+        max_vids = int(os.getenv("REEL_MAX_VIDEO_BEATS", "2" if os.getenv("REEL_LOW_RAM_720P", "1") == "1" else "10"))
+        max_px = int(os.getenv("REEL_MAX_PIXABAY_BEATS", "2"))
         cur_vids = sum(1 for bx in beats if bx.get("visualType") == "video")
-        if role in ("real_news_video", "broll_video") and (is_sot or cur_vids < 2):
-            for pass_q, pass_bq in ((query, broll_q),):
+        if role in ("real_news_video", "broll_video") and (is_sot or cur_vids < max_vids):
+            vid_passes = [(query, broll_q)]
+            if (broll_q, fbroll_q) != (query, broll_q) and broll_q:
+                vid_passes.append((broll_q, fbroll_q))
+            for pass_q, pass_bq in vid_passes:
                 if picked_ok:
                     break
-                px_vid_used = sum(1 for bx in beats if bx.get("visualType") == "video" and "pixabay" in str(bx.get("courtesy") or "").lower())
-                vcands = _gather_video_candidates(pass_q, pass_bq, mood, role, seen_vids, allow_pixabay=(px_vid_used < 2))
+                px_total = sum(1 for bx in beats if "pixabay" in str(bx.get("courtesy") or "").lower())
+                vcands = _gather_video_candidates(pass_q, pass_bq, mood, role, seen_vids, allow_pixabay=(px_total < max_px))
                 picks = vision_tournament_pick(vcands, headline, spoken, min_score=6.2, target_object=target_obj)
                 for _, meta, score in picks[:2]:
                     if is_sot and meta.get("kind") not in ("youtube", "dailymotion"):
@@ -2373,11 +2547,13 @@ def source_and_verify_media_v4(
                 continue
 
         if not picked_ok:
-            pcands = _gather_photo_candidates(query, seen_hashes, broll_q, skip_story_pool=skip_story_pool)
+            max_px = int(os.getenv("REEL_MAX_PIXABAY_BEATS", "2"))
+            px_total = sum(1 for bx in beats if "pixabay" in str(bx.get("courtesy") or "").lower())
+            pcands = _gather_photo_candidates(query, seen_hashes, broll_q, skip_story_pool=skip_story_pool, allow_pixabay=(px_total < max_px))
             picks = vision_tournament_pick(pcands, headline, spoken, min_score=7.2, target_object=target_obj)
             if not picks:
                 _subj_q = f"{target_obj or broll_q} photography".strip()
-                pcands2 = _gather_photo_candidates(_subj_q, seen_hashes, broll_q, skip_story_pool=True)
+                pcands2 = _gather_photo_candidates(_subj_q, seen_hashes, broll_q, skip_story_pool=True, allow_pixabay=(px_total < max_px))
                 picks = vision_tournament_pick(pcands2, headline, spoken, min_score=6.5, target_object=target_obj)
             if picks:
                 img_b, meta, score = picks[0]
@@ -2456,12 +2632,19 @@ def source_and_verify_media_v4(
             logger.info("COVER_FALLBACK_RESCUED: beat=%d <- donor=%d", i + 1, dj + 1)
 
     _cov_fb = sum(1 for b in beats if "cover.jpg" in str(b.get("mediaUrl")))
-    _px_b = sum(1 for b in beats if "pixabay" in str(b.get("courtesy") or "").lower())
+    _px_vid = sum(1 for b in beats if b.get("visualType") == "video" and "pixabay" in str(b.get("courtesy") or "").lower())
+    _px_pho = sum(1 for b in beats if b.get("visualType") != "video" and "pixabay" in str(b.get("courtesy") or "").lower())
+    _px_b = _px_vid + _px_pho
+    _vid_tot = sum(1 for b in beats if b.get("visualType") == "video")
     stats = {
-        "video_beats": sum(1 for b in beats if b.get("visualType") == "video"),
+        "video_beats": _vid_tot,
+        "real_video_beats": max(0, _vid_tot - _px_vid),
         "photo_beats": sum(1 for b in beats if b.get("visualType") == "photo" and "cover.jpg" not in str(b.get("mediaUrl"))),
         "cover_fallback_beats": _cov_fb,
         "pixabay_beats": _px_b,
+        "pixabay_video_beats": _px_vid,
+        "pixabay_photo_beats": _px_pho,
+        "pixabay_total_beats": _px_b,
         "real_footage_beats": max(0, len(beats) - _px_b - _cov_fb),
     }
     logger.info("V4_MEDIA_STATS: %s", stats)
@@ -2586,7 +2769,49 @@ def extract_two_page_audit_grids(mp4_path: Path, beats: List[Dict[str, Any]], gr
             grid2.write_bytes(_build_numbered_grid(frames[7:], cols=4, cell_w=450, cell_h=800, start_num=8))
 
 
-def audit_per_beat_and_audio(mp4_path: Path, grid1: Path, grid2: Path, beats: List[Dict[str, Any]], script: str) -> Dict[str, Any]:
+def _measure_beat_motion_scores(mp4_path: Path, beats: List[Dict[str, Any]]) -> Tuple[List[float], List[int]]:
+    """Measure real optical motion inside central frame region (excludes header + subtitles)."""
+    scores: List[float] = []
+    frozen: List[int] = []
+    cap = cv2.VideoCapture(str(mp4_path))
+    if not cap.isOpened():
+        return scores, frozen
+    try:
+        for i, b in enumerate(beats):
+            st = float(b.get("startSec") or 0.0)
+            en = float(b.get("endSec") or (st + 3.0))
+            span = max(0.8, en - st)
+            ts_list = [st + min(0.35, span * 0.2), st + span * 0.5, max(st + 0.4, en - min(0.35, span * 0.2))]
+            frames_g: List[np.ndarray] = []
+            for t in ts_list:
+                cap.set(cv2.CAP_PROP_POS_MSEC, max(0.0, t) * 1000.0)
+                ok_f, fr = cap.read()
+                if ok_f and fr is not None and fr.size > 0:
+                    h, w = fr.shape[:2]
+                    crop = fr[int(h * 0.20):int(h * 0.65), int(w * 0.05):int(w * 0.95)]
+                    gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+                    frames_g.append(cv2.resize(gray, (180, 240)).astype(np.float32))
+            if len(frames_g) >= 2:
+                diffs = [float(np.mean(np.abs(frames_g[k + 1] - frames_g[k]))) for k in range(len(frames_g) - 1)]
+                avg_d = round(sum(diffs) / len(diffs), 2)
+            else:
+                avg_d = 0.0
+            scores.append(avg_d)
+            if avg_d < 0.75:
+                frozen.append(i + 1)
+    finally:
+        cap.release()
+    return scores, frozen
+
+
+def audit_per_beat_and_audio(
+    mp4_path: Path,
+    grid1: Path,
+    grid2: Path,
+    beats: List[Dict[str, Any]],
+    script: str,
+    subtitle_chunks: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
     pr = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", str(mp4_path)], capture_output=True, text=True)
     dur_s = float(pr.stdout.strip() or 0.0)
     eb = subprocess.run(["ffmpeg", "-i", str(mp4_path), "-af", "ebur128=peak=true:framelog=quiet", "-f", "null", "-"], capture_output=True, text=True)
@@ -2667,6 +2892,29 @@ def audit_per_beat_and_audio(mp4_path: Path, grid1: Path, grid2: Path, beats: Li
         if re.search(r"(-api|fsly|Ã|\benglish\b|\bchitra\b|vercel|storage|yimg|shopify|wixstatic|\bredd\b|artstation|website-files|drivesncontrols|cienciaplus|\bMit\b)", str(b.get("courtesy") or ""))
     )
 
+    motion_scores, static_freeze_idx = _measure_beat_motion_scores(mp4_path, beats)
+    min_mot = min(motion_scores) if motion_scores else 0.0
+    avg_mot = (sum(motion_scores) / len(motion_scores)) if motion_scores else 0.0
+    sub_words: List[str] = []
+    max_chunk_words = 0
+    for ch in (subtitle_chunks or []):
+        w_arr = ch.get("words") or []
+        max_chunk_words = max(max_chunk_words, len(w_arr))
+        for w_it in w_arr:
+            tok = re.sub(r"[^a-z0-9]+", "", str(w_it.get("word") or "").lower())
+            if tok:
+                sub_words.append(tok)
+    exp_set = set(re.findall(r"[a-z0-9]+", script.lower()))
+    sub_cov = round(len(exp_set & set(sub_words)) / max(1, len(exp_set)), 3) if subtitle_chunks else 1.0
+    logger.info(
+        "MOTION_EFFECT_AUDIT: min_delta=%.2f avg_delta=%.2f static_freeze=%s sub_cov=%.3f max_chunk=%d",
+        min_mot,
+        avg_mot,
+        static_freeze_idx,
+        sub_cov,
+        max_chunk_words,
+    )
+
     return {
         "duration_sec": round(dur_s, 2),
         "lufs": lufs,
@@ -2682,6 +2930,11 @@ def audit_per_beat_and_audio(mp4_path: Path, grid1: Path, grid2: Path, beats: Li
         "bad_courtesy_count": bad_courtesy,
         "cropped_beats_count": len(cropped_idx),
         "mismatched_beats_count": len(mismatched_idx),
+        "beat_motion_scores": motion_scores,
+        "static_freeze_indices": static_freeze_idx,
+        "static_freeze_count": len(static_freeze_idx),
+        "subtitle_word_coverage": sub_cov,
+        "max_subtitle_chunk_words": max_chunk_words,
         "per_beat_audit": vis_audit,
     }
 
@@ -2731,6 +2984,17 @@ def zura_supreme_verdict_v4(dossier: Dict[str, Any], grid1: Path, grid2: Path, c
     avg_b = float(pa.get("avg_beat_score") or 0.0)
     min_b = float(pa.get("min_beat_score") or 0.0)
 
+    low_720 = os.getenv("REEL_LOW_RAM_720P", "1") == "1"
+    _min_vb = int(os.getenv("REEL_MIN_VIDEO_BEATS", "2" if low_720 else "6"))
+    _min_real_vb = int(os.getenv("REEL_MIN_REAL_VIDEO_BEATS", "0" if low_720 else "4"))
+    _max_px = int(os.getenv("REEL_MAX_PIXABAY_BEATS", "2"))
+    _max_photos = int(os.getenv("REEL_MAX_PHOTO_BEATS", "11" if low_720 else "6"))
+    _px_tot = int(stats.get("pixabay_total_beats", stats.get("pixabay_beats", 0)))
+    _real_vb = int(stats.get("real_video_beats", stats.get("video_beats", 0)))
+    _photo_tot = int(stats.get("photo_beats", 0))
+    _freeze_cnt = int(qa.get("static_freeze_count", 0))
+    _sub_cov = float(qa.get("subtitle_word_coverage", 1.0))
+
     failed_gates: List[str] = []
     if not (60.0 <= qa["duration_sec"] <= 75.0):
         failed_gates.append(f"duration_sec={qa['duration_sec']}")
@@ -2738,8 +3002,14 @@ def zura_supreme_verdict_v4(dossier: Dict[str, Any], grid1: Path, grid2: Path, c
         failed_gates.append(f"lufs={qa['lufs']}")
     if qa["whisper_word_overlap"] < 0.88:
         failed_gates.append(f"whisper={qa['whisper_word_overlap']}")
-    if stats.get("video_beats", 0) < 4:
-        failed_gates.append(f"video_beats={stats.get('video_beats', 0)}<4")
+    if int(stats.get("video_beats", 0)) < _min_vb:
+        failed_gates.append(f"video_beats={stats.get('video_beats', 0)}<{_min_vb}")
+    if _real_vb < _min_real_vb:
+        failed_gates.append(f"real_video_beats={_real_vb}<{_min_real_vb}")
+    if _photo_tot > _max_photos:
+        failed_gates.append(f"photo_beats={_photo_tot}>{_max_photos}")
+    if _px_tot > _max_px:
+        failed_gates.append(f"pixabay_total={_px_tot}>{_max_px}")
     if stats.get("cover_fallback_beats", 0) > 1:
         failed_gates.append(f"cover_fallback={stats.get('cover_fallback_beats', 0)}")
     if qa.get("missing_terminal_punct", 0) != 0:
@@ -2756,8 +3026,10 @@ def zura_supreme_verdict_v4(dossier: Dict[str, Any], grid1: Path, grid2: Path, c
         failed_gates.append(f"cropped_beats={qa.get('cropped_beats_count')}")
     if int(qa.get("mismatched_beats_count", 0)) > 0:
         failed_gates.append(f"mismatched_beats={qa.get('mismatched_beats_count')}")
-    if int(stats.get("pixabay_beats", 0)) > 2:
-        failed_gates.append(f"pixabay_beats={stats.get('pixabay_beats')}>2")
+    if not low_720 and _freeze_cnt > 0:
+        failed_gates.append(f"static_freeze={_freeze_cnt}")
+    if _sub_cov < 0.85:
+        failed_gates.append(f"subtitle_cov={_sub_cov}<0.85")
     if qa.get("whisper_aligned") is False:
         failed_gates.append("whisper_aligned=false")
     if float(qa.get("whisper_match_ratio", 1.0)) < 0.78:
@@ -2775,19 +3047,22 @@ def zura_supreme_verdict_v4(dossier: Dict[str, Any], grid1: Path, grid2: Path, c
     hard_ok = len(failed_gates) == 0
 
     zura_prompt = (
-        "ROLE: ZURA CEO, Final QC Gatekeeper for GlobeCue (Rolling-3 daily vault).\n"
-        "GROUNDING: Base scores strictly on the attached Cover + Audit Grids + Dossier. Do not extrapolate.\n"
-        "APPROVAL LOCK: Approve ONLY if hard_ok=true, zura_score>=88, min_dim>=14, pixabay_beats<=2, whisper_aligned=true.\n"
+        "ROLE: ZURA CEO & Viral Audience-Growth QC Director for GlobeCue (Instagram Reels / TikTok / YT Shorts).\n"
+        "GROUNDING: Base EVERY score strictly on the attached Cover + Beat Audit Grids + Dossier (script_qc, beat_motion_scores, subtitle_word_coverage, media_stats, qa_report). Do NOT flatter or extrapolate.\n"
+        "CORE QUESTION: Will this video ACTUALLY stop cold viewers from scrolling, hold watchtime to the end, and convert NEW viewers into followers?\n"
         f"{json.dumps(dossier, ensure_ascii=False)}\n"
         f"Constitutional Hard Gates Passed: {hard_ok}\n"
-        "Score 5 Human-Likeness & Anti-AI-Slop dimensions (0-20 each = 100 pts):\n"
-        "1. framing_integrity (full-screen edge-to-edge 9:16, no boxed/letterboxed cinema frame, no top duration bar, source attribution bottom-right)\n"
-        "2. visual_narrative_fidelity (literal match, zero unrelated stock)\n"
-        "3. attribution_and_typography (clean publisher names, clean subtitles)\n"
-        "4. human_edited_rhythm (mixed cuts, >=5 videos, dynamic pacing)\n"
-        "5. broadcast_indistinguishability (feels like real human CNN/Vox/ESPN edit)\n"
-        "Approve ONLY if hard_ok=true, zura_score >= 88, AND every dimension >= 14.\n"
-        'Return ONLY JSON: {"verdict": "APPROVE_PUBLISH | REJECT_TO_COVER_ONLY", "zura_score": <0..100>, "dimensions": {"framing_integrity": <0..20>, "visual_narrative_fidelity": <0..20>, "attribution_and_typography": <0..20>, "human_edited_rhythm": <0..20>, "broadcast_indistinguishability": <0..20>}, "reasoning": "...", "lessons_for_memory": ["..."]}'
+        "Score 8 weighted pillars (SUM = 100 pts max):\n"
+        "1. scroll_stop_hook (0-15): First 3s cover + lower-third hook + opening spoken line tension/curiosity gap.\n"
+        "2. script_retention_and_pacing (0-15): Open loops, escalation, natural human rhythm, zero dry summary fluff.\n"
+        "3. footage_authenticity_and_relevance (0-15): Real news footage majority, literal beat match, minimal stock.\n"
+        "4. visual_frame_and_composition (0-10): Full-screen edge-to-edge 9:16, zero cropped heads/subjects, safe zones.\n"
+        "5. motion_and_effects_craft (0-10): Dynamic real clips + smooth Ken Burns motion on photos, zero frozen slides.\n"
+        "6. subtitle_and_typography (0-10): Crisp readable karaoke subtitles, clean publisher credits, high coverage.\n"
+        "7. viral_watchtime_and_share_pull (0-10): Replay/comment/share impulse for cold audiences.\n"
+        "8. follower_conversion_pull (0-15): Sharp authority/takeaway + debate closing that makes viewers follow @globecue.\n"
+        "Set will_attract_viewers_and_followers=true ONLY if hook>=10, follow>=10, footage>=10, zura_score>=80, and hard_ok/media gates justify real organic reach.\n"
+        'Return ONLY JSON: {"verdict": "APPROVE_PUBLISH | REJECT_TO_COVER_ONLY", "zura_score": <0..100>, "will_attract_viewers_and_followers": true, "dimensions": {"scroll_stop_hook": <0..15>, "script_retention_and_pacing": <0..15>, "footage_authenticity_and_relevance": <0..15>, "visual_frame_and_composition": <0..10>, "motion_and_effects_craft": <0..10>, "subtitle_and_typography": <0..10>, "viral_watchtime_and_share_pull": <0..10>, "follower_conversion_pull": <0..15>}, "growth_verdict_summary": "...", "hook_audit": "...", "subtitle_audit": "...", "footage_audit": "...", "effects_audit": "...", "top_fix_if_rejected": "...", "reasoning": "...", "lessons_for_memory": ["..."]}'
     )
 
     parts: List[Dict[str, Any]] = []
@@ -2805,16 +3080,49 @@ def zura_supreme_verdict_v4(dossier: Dict[str, Any], grid1: Path, grid2: Path, c
         or {}
     )
     dims = res.get("dimensions") or {}
-    min_dim = min((int(v) for v in dims.values()), default=0) if dims else 0
-    score = int(res.get("zura_score") or 0)
+    # Normalize weighted min-ratio check: each pillar must achieve >= 70% for strict, >= 60% for floor
+    _max_map = {
+        "scroll_stop_hook": 15.0,
+        "script_retention_and_pacing": 15.0,
+        "footage_authenticity_and_relevance": 15.0,
+        "visual_frame_and_composition": 10.0,
+        "motion_and_effects_craft": 10.0,
+        "subtitle_and_typography": 10.0,
+        "viral_watchtime_and_share_pull": 10.0,
+        "follower_conversion_pull": 15.0,
+    }
+    if dims and any(k in dims for k in _max_map):
+        score_sum = sum(int(dims.get(k) or 0) for k in _max_map)
+        score = int(res.get("zura_score") or score_sum)
+        if abs(score - score_sum) > 8 and score_sum > 0:
+            score = score_sum
+        res["zura_score"] = score
+        hook_pts = int(dims.get("scroll_stop_hook") or 0)
+        follow_pts = int(dims.get("follower_conversion_pull") or 0)
+        min_ratio = min((float(dims.get(k) or 0) / mx) for k, mx in _max_map.items())
+        strict_dims_ok = min_ratio >= 0.70 and hook_pts >= 11 and follow_pts >= 11
+        floor_dims_ok = min_ratio >= 0.60 and hook_pts >= 10 and follow_pts >= 10
+    else:
+        min_dim = min((int(v) for v in dims.values()), default=0) if dims else 0
+        score = int(res.get("zura_score") or 0)
+        hook_pts = 0
+        follow_pts = 0
+        strict_dims_ok = min_dim >= 14
+        floor_dims_ok = min_dim >= int(os.getenv("REEL_DIM_FLOOR", "13"))
 
-    if not hard_ok or res.get("verdict") != "APPROVE_PUBLISH" or score < 88 or min_dim < 14:
+    will_grow = res.get("will_attract_viewers_and_followers")
+    if will_grow is None:
+        will_grow = score >= 80 and floor_dims_ok
+    will_grow = bool(will_grow)
+    res["will_attract_viewers_and_followers"] = will_grow
+
+    if not hard_ok or not will_grow or res.get("verdict") != "APPROVE_PUBLISH" or score < 88 or not strict_dims_ok:
         res["verdict"] = "REJECT_TO_COVER_ONLY"
     else:
         res["verdict"] = "APPROVE_PUBLISH"
     res["failed_hard_gates"] = failed_gates
 
-    # FLOOR tier: strict minimum quality bar (zero cropped/mismatched beats, zero silence gaps, Zura >= 82).
+    # FLOOR tier: strict minimum quality + growth + video-first bar
     floor_failed: List[str] = []
     if not (60.0 <= qa["duration_sec"] <= 75.0):
         floor_failed.append("duration")
@@ -2826,9 +3134,18 @@ def zura_supreme_verdict_v4(dossier: Dict[str, Any], grid1: Path, grid2: Path, c
         floor_failed.append("silence_gaps")
     if qa["whisper_word_overlap"] < 0.88:
         floor_failed.append("whisper")
-    _min_vb = int(os.getenv("REEL_MIN_VIDEO_BEATS", "2"))
-    if stats.get("video_beats", 0) < _min_vb:
+    if int(stats.get("video_beats", 0)) < _min_vb:
         floor_failed.append(f"video_beats<{_min_vb}")
+    if _real_vb < _min_real_vb:
+        floor_failed.append(f"real_video_beats<{_min_real_vb}")
+    if _photo_tot > _max_photos:
+        floor_failed.append(f"photo_beats>{_max_photos}")
+    if _px_tot > _max_px:
+        floor_failed.append(f"pixabay_total>{_max_px}")
+    if not low_720 and _freeze_cnt > 0:
+        floor_failed.append(f"static_freeze={_freeze_cnt}")
+    if _sub_cov < 0.85:
+        floor_failed.append(f"subtitle_cov={_sub_cov}<0.85")
     if stats.get("cover_fallback_beats", 0) > 1:
         floor_failed.append("cover_fallback")
     if qa.get("bad_courtesy_count", 0) != 0 or qa.get("missing_terminal_punct", 0) != 0:
@@ -2839,8 +3156,6 @@ def zura_supreme_verdict_v4(dossier: Dict[str, Any], grid1: Path, grid2: Path, c
         floor_failed.append("mismatched_beats")
     if avg_b < 7.8 or min_b < 7.0:
         floor_failed.append("beat_scores")
-    if int(stats.get("pixabay_beats", 0)) > 3:
-        floor_failed.append(f"pixabay_beats={stats.get('pixabay_beats')}>3")
     if qa.get("whisper_aligned") is False:
         floor_failed.append("whisper_aligned=false")
     if float(qa.get("whisper_match_ratio", 1.0)) < 0.70:
@@ -2848,9 +3163,10 @@ def zura_supreme_verdict_v4(dossier: Dict[str, Any], grid1: Path, grid2: Path, c
     if float((qa.get("ratio_check") or {}).get("av_duration_drift_sec", 0.0)) > 0.50:
         floor_failed.append("av_drift>0.50")
     zura_floor = int(os.getenv("REEL_ZURA_FLOOR", "80"))
-    dim_floor = int(os.getenv("REEL_DIM_FLOOR", "13"))
-    if score < zura_floor or min_dim < dim_floor:
-        floor_failed.append(f"zura={score}/min_dim={min_dim}")
+    if score < zura_floor or not floor_dims_ok:
+        floor_failed.append(f"zura={score}/hook={hook_pts}/follow={follow_pts}")
+    if not will_grow:
+        floor_failed.append("growth_pull=false")
     _hs_floor = int(os.getenv("REEL_HUMAN_SCORE_FLOOR", "80"))
     if stylo and int(stylo.get("human_score", 100)) < _hs_floor:
         floor_failed.append(f"human_score={int(stylo.get('human_score', 100))}<{_hs_floor}")
@@ -3114,7 +3430,7 @@ def run_v4_pipeline(slug: Optional[str], out_dir: Path, publish: bool = False, f
 
     _render_reel_once()
     extract_two_page_audit_grids(mp4_out, beats, grid1_out, grid2_out)
-    qa = audit_per_beat_and_audio(mp4_out, grid1_out, grid2_out, beats, sb["narration_script"])
+    qa = audit_per_beat_and_audio(mp4_out, grid1_out, grid2_out, beats, sb["narration_script"], subtitle_chunks=subtitle_chunks)
 
     if not qa.get("audio_qa_ok") and int(qa.get("silence_gap_count", 0)) == 0:
         ok_rep, rep_i = repair_reel_mp4_audio_and_verify(mp4_out, qa)
@@ -3162,7 +3478,7 @@ def run_v4_pipeline(slug: Optional[str], out_dir: Path, publish: bool = False, f
         base_props["beats"] = beats
         _render_reel_once()
         extract_two_page_audit_grids(mp4_out, beats, grid1_out, grid2_out)
-        qa = audit_per_beat_and_audio(mp4_out, grid1_out, grid2_out, beats, sb["narration_script"])
+        qa = audit_per_beat_and_audio(mp4_out, grid1_out, grid2_out, beats, sb["narration_script"], subtitle_chunks=subtitle_chunks)
         if not qa.get("audio_qa_ok") and int(qa.get("silence_gap_count", 0)) == 0:
             ok_rep, rep_i = repair_reel_mp4_audio_and_verify(mp4_out, qa)
             if ok_rep and rep_i.get("audio_repaired"):
@@ -3191,23 +3507,39 @@ def run_v4_pipeline(slug: Optional[str], out_dir: Path, publish: bool = False, f
     except Exception:
         pass
     verdict = zura_supreme_verdict_v4(
-        {"article": art["headline"], "narration_script": sb.get("narration_script", ""), "stylometry_report": stylo, "media_stats": media_stats, "qa_report": qa},
+        {
+            "article": art["headline"],
+            "narration_script": sb.get("narration_script", ""),
+            "script_qc": sb.get("script_qc") or {},
+            "stylometry_report": stylo,
+            "media_stats": media_stats,
+            "qa_report": qa,
+        },
         grid1_out, grid2_out, cov_out,
     )
     (out_dir / "zura_verdict.json").write_text(json.dumps(verdict, indent=2, ensure_ascii=False), encoding="utf-8")
+    _dims_v = verdict.get("dimensions") or {}
     logger.info(
-        "ZURA_VERDICT_SUMMARY: slug=%s verdict=%s floor_ok=%s zura=%s dims=%s cropped=%s mismatched=%s beat_avg=%s beat_min=%s failed_floor=%s reason=%s",
+        "ZURA_VERDICT_SUMMARY: slug=%s verdict=%s floor_ok=%s zura=%s will_grow=%s hook=%s follow=%s vids=%s real_vids=%s px_tot=%s photos=%s freeze=%s cropped=%s mismatched=%s beat_avg=%s beat_min=%s dims=%s failed_floor=%s growth=%s",
         art["slug"],
         verdict.get("verdict"),
         verdict.get("floor_ok"),
         verdict.get("zura_score"),
-        verdict.get("dimensions"),
+        verdict.get("will_attract_viewers_and_followers"),
+        _dims_v.get("scroll_stop_hook"),
+        _dims_v.get("follower_conversion_pull"),
+        media_stats.get("video_beats"),
+        media_stats.get("real_video_beats"),
+        media_stats.get("pixabay_total_beats", media_stats.get("pixabay_beats")),
+        media_stats.get("photo_beats"),
+        qa.get("static_freeze_count"),
         qa.get("cropped_beats_count"),
         qa.get("mismatched_beats_count"),
         (qa.get("per_beat_audit") or {}).get("avg_beat_score"),
         (qa.get("per_beat_audit") or {}).get("min_beat_score"),
+        _dims_v,
         verdict.get("failed_floor_gates"),
-        str(verdict.get("reasoning") or "")[:200],
+        str(verdict.get("growth_verdict_summary") or verdict.get("reasoning") or "")[:180],
     )
 
     if defer:
@@ -3362,8 +3694,8 @@ def run_daily_guaranteed(out_dir: Path, publish: bool, force: bool = False, max_
         v_cur = res.get("verdict") or {}
         if _perfect(res) or v_cur.get("verdict") == "APPROVE_PUBLISH":
             break
-        fg = ", ".join(v_cur.get("failed_hard_gates") or [])
-        rs = str(v_cur.get("reasoning") or "")[:180]
+        fg = ", ".join(v_cur.get("failed_floor_gates") or v_cur.get("failed_hard_gates") or [])
+        rs = str(v_cur.get("top_fix_if_rejected") or v_cur.get("growth_verdict_summary") or v_cur.get("reasoning") or "")[:220]
         prev_feedback = f"Attempt {n} failed [{fg}]: {rs}".strip()
 
     def _score(a: Dict[str, Any]) -> float:
@@ -3537,8 +3869,8 @@ def run_vault_fill(out_dir: Path, target_stock: int = 3, max_attempts: int = 1, 
         v_cur = res.get("verdict") or {}
         if v_cur.get("verdict") == "APPROVE_PUBLISH":
             break
-        fg = ", ".join(v_cur.get("failed_hard_gates") or [])
-        rs = str(v_cur.get("reasoning") or "")[:180]
+        fg = ", ".join(v_cur.get("failed_floor_gates") or v_cur.get("failed_hard_gates") or [])
+        rs = str(v_cur.get("top_fix_if_rejected") or v_cur.get("growth_verdict_summary") or v_cur.get("reasoning") or "")[:220]
         prev_feedback = f"Attempt {n} failed [{fg}]: {rs}".strip()
 
     def _score(a: Dict[str, Any]) -> float:
