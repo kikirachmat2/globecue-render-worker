@@ -48,6 +48,7 @@ _BLOCKED_IMG_DOMAINS = (
     "vectorstock.com", "clipartmax.com", "clipart", "lovepik.com", "pikbest.com",
     "rawpixel.com", "pxfuel.com", "wallpaperflare.com", "peakpx.com",
     "lexica.art", "prompthero.com", "nightcafe.studio",
+    "promeai.pro", "promeai.com", "promeai",
 )
 
 

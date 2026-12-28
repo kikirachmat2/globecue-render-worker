@@ -80,6 +80,7 @@ BLOCKED_STOCK_DOMAINS = (
     "vectorstock.com", "clipartmax.com", "clipart", "lovepik.com", "pikbest.com",
     "rawpixel.com", "pxfuel.com", "wallpaperflare.com", "peakpx.com",
     "lexica.art", "prompthero.com", "nightcafe.studio",
+    "promeai.pro", "promeai.com", "promeai",
 )
 
 CDN_JUNK_TOKENS = {
@@ -2122,8 +2123,14 @@ def _prefetch_story_photo_pool(headline: str) -> None:
             pass
 
 
-def _gather_photo_candidates(query: str, seen_hashes: set, broll_query: str = "") -> List[Tuple[bytes, Dict[str, Any]]]:
+def _gather_photo_candidates(
+    query: str,
+    seen_hashes: set,
+    broll_query: str = "",
+    skip_story_pool: bool = False,
+) -> List[Tuple[bytes, Dict[str, Any]]]:
     cands: List[Tuple[bytes, Dict[str, Any]]] = []
+    # 1. Tavily news images (up to 2)
     tkey = os.getenv("TAVILY_API_KEY", "").strip()
     if tkey and "tavily" not in _DEAD_PROVIDERS:
         try:
@@ -2131,70 +2138,26 @@ def _gather_photo_candidates(query: str, seen_hashes: set, broll_query: str = ""
             if tr.status_code in (402, 429, 432):
                 _DEAD_PROVIDERS.add("tavily")
             if tr.status_code == 200:
+                t_added = 0
                 for im in (tr.json().get("images") or [])[:4]:
                     u = str(im.get("url") if isinstance(im, dict) else im or "").strip()
                     b = _download_valid_photo(u, seen_hashes)
                     if b:
                         cands.append((b, {"courtesy": _domain_to_credit(u)}))
-        except Exception:
-            pass
-    for u, cred in _STORY_PHOTO_POOL:
-        if len(cands) >= 6:
-            break
-        b = _download_valid_photo(u, seen_hashes)
-        if b:
-            cands.append((b, {"courtesy": cred}))
-    if len(cands) < 4:
-        try:
-            wm = requests.get(
-                "https://commons.wikimedia.org/w/api.php",
-                params={"action": "query", "generator": "search", "gsrsearch": f"filetype:bitmap {query[:60]}", "gsrnamespace": 6, "gsrlimit": 6, "prop": "imageinfo", "iiprop": "url|size|mime", "iiurlwidth": 1280, "format": "json"},
-                headers={"User-Agent": "GlobeCueNewsBot/1.0 (https://globecue.tech)"},
-                timeout=5,
-            )
-            if wm.status_code == 200:
-                for _, pg in ((wm.json().get("query") or {}).get("pages") or {}).items():
-                    ii = (pg.get("imageinfo") or [{}])[0]
-                    b = _download_valid_photo(str(ii.get("thumburl") or ii.get("url") or ""), seen_hashes)
-                    if b:
-                        cands.append((b, {"courtesy": "Photo: Wikimedia Commons"}))
-                    if len(cands) >= 4:
-                        break
-        except Exception:
-            pass
-    # Wikipedia PageImages API (100% free, zero API keys, crisp editorial photos)
-    if len(cands) < 4 and query:
-        try:
-            wq = " ".join(re.findall(r"[a-zA-Z0-9]{3,}", query)[:3])
-            if wq:
-                wr = requests.get(
-                    "https://en.wikipedia.org/w/api.php",
-                    params={
-                        "action": "query", "generator": "search", "gsrsearch": wq,
-                        "gsrlimit": 4, "prop": "pageimages", "piprop": "original|thumbnail",
-                        "pithumbsize": 1280, "format": "json",
-                    },
-                    headers={"User-Agent": "GlobeCueNewsBot/1.0 (https://globecue.tech)"},
-                    timeout=5,
-                )
-                if wr.status_code == 200:
-                    for _, pg in ((wr.json().get("query") or {}).get("pages") or {}).items():
-                        purl = str((pg.get("thumbnail") or {}).get("source") or (pg.get("original") or {}).get("source") or "")
-                        if purl:
-                            b = _download_valid_photo(purl, seen_hashes)
-                            if b:
-                                cands.append((b, {"courtesy": "Photo: Wikimedia / Wikipedia"}))
-                        if len(cands) >= 4:
+                        t_added += 1
+                        if t_added >= 2:
                             break
         except Exception:
             pass
 
-    if len(cands) < 4:
+    # 2. Bing / DDG real photo search FIRST (up to 3, never starved by story pool or Wikipedia)
+    if len(cands) < 5:
         try:
             from concurrent.futures import ThreadPoolExecutor
             import real_footage_harvester as _rfh
-            items = _rfh.search_real_photos_multi(query, max_results=8)
+            items = _rfh.search_real_photos_multi(query, max_results=6)
             if items:
+                b_added = 0
                 with ThreadPoolExecutor(max_workers=4) as ex:
                     futs = [(it, ex.submit(_download_valid_photo, it["url"], seen_hashes)) for it in items]
                     for it, fut in futs:
@@ -2202,27 +2165,104 @@ def _gather_photo_candidates(query: str, seen_hashes: set, broll_query: str = ""
                             b = fut.result(timeout=6)
                             if b:
                                 cands.append((b, {"courtesy": _domain_to_credit(it.get("source") or it["url"])}))
-                            if len(cands) >= 5:
+                                b_added += 1
+                            if b_added >= 3 or len(cands) >= 5:
                                 break
                         except Exception:
                             pass
         except Exception:
             pass
 
+    # 3. Pixabay real photography (up to 2, whenever len(cands) < 5)
     pkey = os.getenv("PIXABAY_API_KEY", "").strip()
-    if pkey and len(cands) == 0:
-        for pq in [q for q in ((broll_query or query)[:60], " ".join(re.findall(r"[a-zA-Z0-9]{3,}", broll_query or query)[:2])) if q]:
-            if len(cands) >= 5:
+    if pkey and len(cands) < 5:
+        img_ban = {"illustration", "vector", "3d", "cgi", "cartoon", "ai generated", "drawing", "clipart"}
+        px_queries: List[str] = []
+        for raw_pq in (query[:60], (broll_query or "")[:60], " ".join(re.findall(r"[a-zA-Z]{3,}", broll_query or query)[:2])):
+            pq_clean = raw_pq.strip()
+            if pq_clean and pq_clean.lower() not in {x.lower() for x in px_queries}:
+                px_queries.append(pq_clean)
+        px_added = 0
+        for pq in px_queries:
+            if px_added >= 2 or len(cands) >= 6:
                 break
             try:
-                pr = requests.get("https://pixabay.com/api/", params={"key": pkey, "q": pq, "image_type": "photo", "per_page": 5, "safesearch": "true"}, timeout=10)
+                pr = requests.get("https://pixabay.com/api/", params={"key": pkey, "q": pq, "image_type": "photo", "per_page": 6, "safesearch": "true"}, timeout=10)
                 if pr.status_code == 200:
                     for h in pr.json().get("hits") or []:
+                        tags = {t.strip().lower() for t in str(h.get("tags") or "").split(",")}
+                        if tags & img_ban:
+                            continue
                         b = _download_valid_photo(str(h.get("largeImageURL") or ""), seen_hashes)
                         if b:
                             cands.append((b, {"courtesy": "Photo: Pixabay"}))
+                            px_added += 1
+                            if px_added >= 2 or len(cands) >= 6:
+                                break
             except Exception:
                 pass
+
+    # 4. Story photo pool (at most 2, skipped during beat-specific healing)
+    if not skip_story_pool and len(cands) < 6:
+        sp_added = 0
+        for u, cred in _STORY_PHOTO_POOL:
+            if sp_added >= 2 or len(cands) >= 6:
+                break
+            b = _download_valid_photo(u, seen_hashes)
+            if b:
+                cands.append((b, {"courtesy": cred}))
+                sp_added += 1
+
+    # 5. Wikimedia Commons + Wikipedia PageImages ONLY as last resort (<3 candidates, max 1 total)
+    wiki_skip = (".svg", "diagram", "chart_", "paper_size", "icon", "logo")
+    if len(cands) < 3:
+        wiki_added = 0
+        try:
+            wm = requests.get(
+                "https://commons.wikimedia.org/w/api.php",
+                params={"action": "query", "generator": "search", "gsrsearch": f"filetype:bitmap {query[:60]}", "gsrnamespace": 6, "gsrlimit": 5, "prop": "imageinfo", "iiprop": "url|size|mime", "iiurlwidth": 1280, "format": "json"},
+                headers={"User-Agent": "GlobeCueNewsBot/1.0 (https://globecue.tech)"},
+                timeout=5,
+            )
+            if wm.status_code == 200:
+                for _, pg in ((wm.json().get("query") or {}).get("pages") or {}).items():
+                    ii = (pg.get("imageinfo") or [{}])[0]
+                    wurl = str(ii.get("thumburl") or ii.get("url") or "")
+                    if not wurl or any(tok in wurl.lower() for tok in wiki_skip):
+                        continue
+                    b = _download_valid_photo(wurl, seen_hashes)
+                    if b:
+                        cands.append((b, {"courtesy": "Photo: Wikimedia Commons"}))
+                        wiki_added += 1
+                        break
+        except Exception:
+            pass
+        if wiki_added == 0 and query:
+            try:
+                wq = " ".join(re.findall(r"[a-zA-Z0-9]{3,}", query)[:3])
+                if wq:
+                    wr = requests.get(
+                        "https://en.wikipedia.org/w/api.php",
+                        params={
+                            "action": "query", "generator": "search", "gsrsearch": wq,
+                            "gsrlimit": 4, "prop": "pageimages", "piprop": "original|thumbnail",
+                            "pithumbsize": 1280, "format": "json",
+                        },
+                        headers={"User-Agent": "GlobeCueNewsBot/1.0 (https://globecue.tech)"},
+                        timeout=5,
+                    )
+                    if wr.status_code == 200:
+                        for _, pg in ((wr.json().get("query") or {}).get("pages") or {}).items():
+                            purl = str((pg.get("thumbnail") or {}).get("source") or (pg.get("original") or {}).get("source") or "")
+                            if not purl or any(tok in purl.lower() for tok in wiki_skip):
+                                continue
+                            b = _download_valid_photo(purl, seen_hashes)
+                            if b:
+                                cands.append((b, {"courtesy": "Photo: Wikimedia / Wikipedia"}))
+                                break
+            except Exception:
+                pass
+
     return cands[:6]
 
 
@@ -2235,6 +2275,7 @@ def source_and_verify_media_v4(
     seen_hashes: Optional[set] = None,
     seen_vids: Optional[set] = None,
     sot_prepass: bool = False,
+    skip_story_pool: bool = False,
 ) -> Tuple[List[Dict[str, Any]], Dict[str, int], List[int]]:
     asset_dir = JOB_ASSETS_ROOT / job_id
     asset_dir.mkdir(parents=True, exist_ok=True)
@@ -2332,12 +2373,11 @@ def source_and_verify_media_v4(
                 continue
 
         if not picked_ok:
-            pcands = _gather_photo_candidates(query, seen_hashes, broll_q)
+            pcands = _gather_photo_candidates(query, seen_hashes, broll_q, skip_story_pool=skip_story_pool)
             picks = vision_tournament_pick(pcands, headline, spoken, min_score=7.2, target_object=target_obj)
             if not picks:
-                _q_first = query.split()[0] if query.split() else ""
-                _h_short = " ".join(headline.split()[:5])
-                pcands2 = _gather_photo_candidates(f"{_h_short} {_q_first}".strip(), seen_hashes, broll_q)
+                _subj_q = f"{target_obj or broll_q} photography".strip()
+                pcands2 = _gather_photo_candidates(_subj_q, seen_hashes, broll_q, skip_story_pool=True)
                 picks = vision_tournament_pick(pcands2, headline, spoken, min_score=6.5, target_object=target_obj)
             if picks:
                 img_b, meta, score = picks[0]
@@ -2978,12 +3018,12 @@ def pre_render_visual_audit_and_heal(
         for i in fix_list:
             tobj = str(beats[i].get("targetObject") or "").strip()
             if tobj:
-                beats[i]["visualQuery"] = f"{tobj} {' '.join(headline.split()[:5])}".strip()
+                beats[i]["visualQuery"] = f"{tobj} photography".strip()
             vid_cnt = sum(1 for bx in beats if bx.get("visualType") == "video")
             if rnd >= 2 and beats[i].get("visualType") == "video" and vid_cnt > 4:
                 beats[i]["mediaRole"] = "real_news_photo"
         beats, _, _ = source_and_verify_media_v4(
-            art, beats, job_id, mood, only_indices=fix_list, seen_hashes=seen_hashes, seen_vids=seen_vids
+            art, beats, job_id, mood, only_indices=fix_list, seen_hashes=seen_hashes, seen_vids=seen_vids, skip_story_pool=True
         )
 
     stats = {
@@ -3105,18 +3145,19 @@ def run_v4_pipeline(slug: Optional[str], out_dir: Path, publish: bool = False, f
         logger.info("POST_RENDER_REVISION_R%d: healing %d failing beats %s", post_rnd, len(post_bad), [i + 1 for i in post_bad])
         for i in post_bad:
             vid_cnt = sum(1 for bx in beats if bx.get("visualType") == "video")
+            tobj = str(beats[i].get("targetObject") or "").strip()
+            broll_q = str(beats[i].get("brollQuery") or "").strip()
             if post_rnd == 2:
-                beats[i]["visualQuery"] = f"{_h_short} news photo".strip()
+                beats[i]["visualQuery"] = f"{broll_q or tobj or _h_short} real photo".strip()
                 if beats[i].get("visualType") != "video" or vid_cnt > 2:
                     beats[i]["mediaRole"] = "real_news_photo"
             else:
-                tobj = str(beats[i].get("targetObject") or "").strip()
                 if tobj:
-                    beats[i]["visualQuery"] = f"{tobj} {_h_short}".strip()
+                    beats[i]["visualQuery"] = f"{tobj} photography".strip()
                 if beats[i].get("visualType") == "video" and vid_cnt > 4:
                     beats[i]["mediaRole"] = "real_news_photo"
         beats, media_stats, _ = source_and_verify_media_v4(
-            art, beats, job_id, sb["mood"], only_indices=post_bad, seen_hashes=seen_hashes, seen_vids=seen_vids
+            art, beats, job_id, sb["mood"], only_indices=post_bad, seen_hashes=seen_hashes, seen_vids=seen_vids, skip_story_pool=True
         )
         base_props["beats"] = beats
         _render_reel_once()
