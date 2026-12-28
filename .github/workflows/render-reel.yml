@@ -22,7 +22,7 @@ on:
       attempts:
         description: "Max render attempts per vault_fill run (1-2)"
         required: false
-        default: "2"
+        default: "1"
       publish:
         description: "Backward-compat input (worker only deposits to vault)"
         required: false
@@ -38,7 +38,7 @@ concurrency:
 jobs:
   render-reel:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
 
