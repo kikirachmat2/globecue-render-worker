@@ -20,7 +20,7 @@ export const GlobeCueReelComposition: React.FC<ReelStoryboardProps> = (props) =>
   const is4x5 = props.format === "4x5";
 
   const openerFrames = 0;
-  const outroFrames = Math.round(1.2 * fps);
+  const outroFrames = Math.round(2.5 * fps);
   const outroStart = Math.max(60, durationInFrames - outroFrames);
   const beatsTotalFrames = Math.max(60, outroStart);
 

@@ -45,7 +45,7 @@ export const BroadcastOverlays: React.FC<BroadcastOverlaysProps> = ({
       <div
         style={{
           position: "absolute",
-          top: is4x5 ? 36 : 255,
+          top: is4x5 ? 36 : 292,
           left: leftPad,
           right: is4x5 ? 48 : 44,
           display: "flex",
@@ -185,8 +185,8 @@ export const BroadcastOverlays: React.FC<BroadcastOverlaysProps> = ({
         <div
           style={{
             position: "absolute",
-            right: is4x5 ? 36 : 32,
-            bottom: is4x5 ? 120 : 210,
+            right: is4x5 ? 36 : 220,
+            bottom: is4x5 ? 120 : 565,
             zIndex: 35,
             backgroundColor: "rgba(11,13,18,0.78)",
             border: "1px solid rgba(255,255,255,0.18)",
@@ -211,7 +211,7 @@ export const BroadcastOverlays: React.FC<BroadcastOverlaysProps> = ({
         <div
           style={{
             position: "absolute",
-            top: is4x5 ? 935 : 1265,
+            bottom: is4x5 ? 165 : 610,
             height: is4x5 ? 155 : 165,
             left: is4x5 ? 48 : 64,
             right: is4x5 ? 48 : 64,

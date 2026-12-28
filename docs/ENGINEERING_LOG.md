@@ -29,3 +29,14 @@ Public-safe technical log for render pipeline changes, Remotion/FFmpeg fallback 
 - **Verification**: `python3 -m py_compile engine/*.py` + strict public leak scan clean; pushed to `origin/main`.
 - **Upgrade Next**:
   1. Emit a compact structured render health JSON artifact (duration, fallback used, QC score) so upstream orchestrators can auto-tune render parameters without manual review.
+
+## 2026-12-29 | Wave 2 | Public Render-Worker Spec Sync, Timed Vision Cooldown & CI Smoke
+- **Files**: `engine/reel_studio_v4.py`, `engine/reel_ffmpeg_fallback.py`, `remotion/src/ReelComposition.tsx`, `remotion/src/components/BroadcastOverlays.tsx`, `.github/workflows/ci-smoke.yml`
+- **Root Cause & Logic Trace**:
+  1. Worker permanently blacklisted Gemini keys on the first 429 and lacked fresh `gemini-3.7-flash`/`gemini-flash-latest` and SambaNova/updated OpenRouter VL fallbacks.
+  2. Remotion `ReelComposition.tsx` outro (1.2s) and `BroadcastOverlays.tsx` safe-zone positions drifted from `reel_template_spec.py` (2.5s, header 292, credit 220/565, subtitle bottom 610).
+  3. `--enable-multi-process-on-linux=true` triggered Remotion 5.0 deprecation warning; FFmpeg fallback omitted DebateOutro CTA and silently dropped missing `libass` subtitles.
+  4. Repo lacked a lightweight CI smoke gate (`py_compile` + `tsc --noEmit`).
+- **Fix/Change**: Synced timed `_GEMINI_COOLDOWN`, live Gemini/SambaNova/OpenRouter Vision chains, Groq 400 retry, `used_vision` flag, fail-closed `libass`, DebateOutro CTA, removed deprecated Remotion flag, aligned Remotion safe-zone/outro to `reel_template_spec.py`, and added `.github/workflows/ci-smoke.yml` (100% public-safe).
+- **Verification Proof**: `py_compile engine/*.py`, `remotion` `npx tsc --noEmit`, public-leak grep scan clean, GHA `ci-smoke.yml` + dispatched `render-reel.yml`.
+- **Next-Level Upgrade Proposal**: Add Remotion single-frame still smoke render in CI once dependency caching is enabled.

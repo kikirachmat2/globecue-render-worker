@@ -76,7 +76,7 @@ def _find_sloppy_bin() -> Optional[str]:
     found = shutil.which("sloppy")
     if found:
         return found
-    for d in ("/home/ubuntu/.local/bin", os.path.expanduser("~/.local/bin"), "/usr/local/bin", "/usr/bin"):
+    for d in (os.path.expanduser("~/.local/bin"), "/usr/local/bin", "/usr/bin"):
         p = os.path.join(d, "sloppy")
         if os.path.isfile(p) and os.access(p, os.X_OK):
             return p

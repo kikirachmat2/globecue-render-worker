@@ -163,11 +163,46 @@ def _groq_keys() -> List[str]:
 
 
 _WORKING_GEMINI: Optional[Tuple[str, str]] = None
-_DEAD_GEMINI: set[Tuple[str, str]] = set()
+_GEMINI_COOLDOWN: Dict[Tuple[str, str], float] = {}
+
+
+def _sambanova_keys() -> List[str]:
+    keys: List[str] = []
+    for k in ("SAMBANOVA_API_KEY", "SAMBANOVA_API_KEY_2", "SAMBANOVA_API_KEY_3", "SAMBANOVA_API_KEY_4", "SAMBANOVA_API_KEY_5", "SAMBANOVA_API_KEY_6"):
+        v = os.getenv(k, "").strip()
+        if v and v not in keys:
+            keys.append(v)
+    return keys
+
+
+def _call_sambanova_vision_json(prompt: str, imgs_b64: List[str]) -> Optional[Dict[str, Any]]:
+    keys = _sambanova_keys()
+    if not keys or not imgs_b64:
+        return None
+    content: List[Dict[str, Any]] = [{"type": "text", "text": prompt}]
+    for b64 in imgs_b64:
+        content.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}})
+    for key in keys[:3]:
+        try:
+            r = requests.post(
+                "https://api.sambanova.ai/v1/chat/completions",
+                headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+                json={"model": "gemma-4-31B-it", "messages": [{"role": "user", "content": content}], "temperature": 0.15, "max_tokens": 1200},
+                timeout=20,
+            )
+            if r.status_code == 200:
+                txt = (r.json().get("choices") or [{}])[0].get("message", {}).get("content", "")
+                s, e = txt.find("{"), txt.rfind("}")
+                if s != -1 and e > s:
+                    return json.loads(txt[s : e + 1])
+        except Exception as exc:
+            logger.debug("SambaNova Vision error: %s", exc)
+    return None
 
 
 def _call_gemini_json(prompt: str, inline_parts: Optional[List[Dict[str, Any]]] = None) -> Optional[Dict[str, Any]]:
     global _WORKING_GEMINI
+    now_ts = time.time()
     parts: List[Dict[str, Any]] = [{"text": prompt}]
     if inline_parts:
         parts.extend(inline_parts)
@@ -179,21 +214,28 @@ def _call_gemini_json(prompt: str, inline_parts: Optional[List[Dict[str, Any]]] 
     if _WORKING_GEMINI:
         attempts.append(_WORKING_GEMINI)
     for key in _gemini_keys():
-        for model in ("gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3-flash-preview"):
+        for model in ("gemini-3.5-flash-lite", "gemini-3.7-flash", "gemini-3.1-flash-lite", "gemini-flash-latest", "gemini-3-flash-preview"):
             if (key, model) not in attempts:
                 attempts.append((key, model))
+    req_timeout = 20 if inline_parts else 14
     for key, model in attempts:
-        if (key, model) in _DEAD_GEMINI:
+        if _GEMINI_COOLDOWN.get((key, model), 0.0) > now_ts:
             continue
         try:
             r = requests.post(
                 f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
                 headers={"Content-Type": "application/json", "x-goog-api-key": key},
                 json=payload,
-                timeout=12,
+                timeout=req_timeout,
             )
-            if r.status_code in (400, 401, 403, 404, 429):
-                _DEAD_GEMINI.add((key, model))
+            if r.status_code == 429:
+                _GEMINI_COOLDOWN[(key, model)] = now_ts + 65.0
+                continue
+            if r.status_code == 503:
+                _GEMINI_COOLDOWN[(key, model)] = now_ts + 300.0
+                continue
+            if r.status_code in (400, 401, 403, 404):
+                _GEMINI_COOLDOWN[(key, model)] = now_ts + 3600.0
                 continue
             if r.status_code == 200:
                 cands = r.json().get("candidates") or []
@@ -215,13 +257,19 @@ def _call_openrouter_vision_json(prompt: str, imgs_b64: List[str]) -> Optional[D
     content: List[Dict[str, Any]] = [{"type": "text", "text": prompt}]
     for b64 in imgs_b64:
         content.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}})
-    for model in ("google/gemma-4-31b-it:free", "nvidia/nemotron-3.5-super-vl:free", "google/gemma-4-26b-a4b-it:free"):
+    for model in (
+        "google/gemma-4-31b-it:free",
+        "nvidia/nemotron-3.5-super-vl:free",
+        "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
+        "particle-ai/particle-1:free",
+        "google/gemma-4-26b-a4b-it:free",
+    ):
         try:
             r = requests.post(
                 "https://openrouter.ai/api/v1/chat/completions",
                 headers={"Authorization": f"Bearer {orkey}", "Content-Type": "application/json"},
                 json={"model": model, "messages": [{"role": "user", "content": content}], "temperature": 0.15, "max_tokens": 1200},
-                timeout=12,
+                timeout=15,
             )
             if r.status_code == 200:
                 txt = (r.json().get("choices") or [{}])[0].get("message", {}).get("content", "")
@@ -234,27 +282,41 @@ def _call_openrouter_vision_json(prompt: str, imgs_b64: List[str]) -> Optional[D
 
 
 def _call_groq_json(prompt: str, model: str = "openai/gpt-oss-120b") -> Optional[Dict[str, Any]]:
+    models = list(dict.fromkeys([model, "openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b"]))
     for key in _groq_keys():
-        try:
-            r = requests.post(
-                "https://api.groq.com/openai/v1/chat/completions",
-                headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
-                json={
-                    "model": model,
-                    "messages": [{"role": "user", "content": prompt}],
-                    "temperature": 0.25,
-                    "max_tokens": 3200,
-                    "response_format": {"type": "json_object"},
-                },
-                timeout=35,
-            )
-            if r.status_code == 200:
-                txt = (r.json().get("choices") or [{}])[0].get("message", {}).get("content", "")
-                s, e = txt.find("{"), txt.rfind("}")
-                if s != -1 and e > s:
-                    return json.loads(txt[s : e + 1])
-        except Exception as exc:
-            logger.debug("Groq JSON error: %s", exc)
+        for m in models:
+            body: Dict[str, Any] = {
+                "model": m,
+                "messages": [{"role": "user", "content": prompt}],
+                "temperature": 0.25,
+                "max_tokens": 3200,
+                "response_format": {"type": "json_object"},
+            }
+            if "qwen" in m:
+                body["reasoning_effort"] = "none"
+            try:
+                r = requests.post(
+                    "https://api.groq.com/openai/v1/chat/completions",
+                    headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+                    json=body,
+                    timeout=35,
+                )
+                if r.status_code == 400 and "response_format" in body:
+                    body_retry = dict(body)
+                    body_retry.pop("response_format", None)
+                    r = requests.post(
+                        "https://api.groq.com/openai/v1/chat/completions",
+                        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+                        json=body_retry,
+                        timeout=35,
+                    )
+                if r.status_code == 200:
+                    txt = (r.json().get("choices") or [{}])[0].get("message", {}).get("content", "")
+                    s, e = txt.find("{"), txt.rfind("}")
+                    if s != -1 and e > s:
+                        return json.loads(txt[s : e + 1])
+            except Exception as exc:
+                logger.debug("Groq JSON error (%s): %s", m, exc)
     return None
 
 
@@ -464,7 +526,7 @@ def select_best_daily_story(slug: Optional[str] = None, publish: bool = False, f
     if not slug:
         try:
             import sqlite3 as _sq
-            _dbp = Path("/home/ubuntu/globecue/engine/data/globecue_state.db")
+            _dbp = Path(os.getenv("GLOBECUE_STATE_DB", "data/globecue_state.db"))
             if _dbp.exists():
                 with _sq.connect(str(_dbp), timeout=5) as _c:
                     for (_s,) in _c.execute("SELECT slug FROM reel_publish_ledger").fetchall():
@@ -2818,8 +2880,6 @@ def render_remotion(comp_id: str, props: Dict[str, Any], out_path: Path, is_stil
         cmd = ["npx", "remotion", "still", "src/index.ts", comp_id, str(out_path), f"--props={props_file}", "--gl=angle"]
     else:
         cmd = ["npx", "remotion", "render", "src/index.ts", comp_id, str(out_path), f"--props={props_file}", "--concurrency=75%", "--image-format=jpeg", "--jpeg-quality=92", "--crf=18", "--pixel-format=yuv420p", "--gl=angle"]
-        if sys.platform.startswith("linux"):
-            cmd.append("--enable-multi-process-on-linux=true")
     mac_chrome = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
     if mac_chrome.exists():
         cmd.append(f"--browser-executable={mac_chrome}")
@@ -3146,12 +3206,13 @@ def zura_supreme_verdict_v4(dossier: Dict[str, Any], grid1: Path, grid2: Path, c
             parts.append({"inline_data": {"mime_type": "image/jpeg", "data": b}})
             b64s.append(b)
 
-    res = (
+    vision_res = (
         (_call_gemini_json(zura_prompt, inline_parts=parts) if parts else None)
+        or (_call_sambanova_vision_json(zura_prompt, b64s) if b64s else None)
         or (_call_openrouter_vision_json(zura_prompt, b64s) if b64s else None)
-        or _call_groq_json(zura_prompt, model="openai/gpt-oss-120b")
-        or {}
     )
+    res = vision_res or _call_groq_json(zura_prompt, model="openai/gpt-oss-120b") or {}
+    res["used_vision"] = bool(vision_res)
     dims = res.get("dimensions") or {}
     # Normalize weighted min-ratio check: each pillar must achieve >= 70% for strict, >= 60% for floor
     _max_map = {

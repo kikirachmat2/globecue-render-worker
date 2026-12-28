@@ -485,9 +485,14 @@ def render_broadcast_reel_ffmpeg(
                 bb = od.textbbox((0, 0), qln, font=f_q)
                 qx = (out_w - (bb[2] - bb[0])) // 2
                 od.text((qx, y_q + qi * (42 if low_720 else 58)), qln, font=f_q, fill=WHITE)
-            f_site = _load_font(18 if low_720 else 24, mono=True)
-            sb_bb = od.textbbox((0, 0), "globecue.tech", font=f_site)
-            od.text(((out_w - (sb_bb[2] - sb_bb[0])) // 2, int(out_h * 0.66)), "globecue.tech", font=f_site, fill=acc)
+            f_cta = _load_font(20 if low_720 else 28, extrabold=True)
+            cta_txt = "YOUR TAKE? COMMENT BELOW"
+            cb_bb = od.textbbox((0, 0), cta_txt, font=f_cta)
+            od.text(((out_w - (cb_bb[2] - cb_bb[0])) // 2, int(out_h * 0.61)), cta_txt, font=f_cta, fill=WHITE)
+            f_site = _load_font(16 if low_720 else 22, mono=True)
+            site_txt = "Follow @globecue • Full brief & data at globecue.tech"
+            sb_bb = od.textbbox((0, 0), site_txt, font=f_site)
+            od.text(((out_w - (sb_bb[2] - sb_bb[0])) // 2, int(out_h * 0.66)), site_txt, font=f_site, fill=acc)
             o_im.save(outro_jpg, format="JPEG", quality=90)
             outro_mp4 = tmp / "seg_outro.mp4"
             subprocess.run(
@@ -513,11 +518,12 @@ def render_broadcast_reel_ffmpeg(
         audio_rel = str(props.get("audioUrl") or "")
         audio_p = Path(audio_rel) if Path(audio_rel).is_absolute() else (public_dir / audio_rel)
         use_ass = _has_ffmpeg_ass_filter()
+        if not use_ass:
+            raise RuntimeError("ffmpeg_missing_libass_subtitles_required")
         cmd = ["ffmpeg", "-y", "-i", str(joined_mp4)]
         if audio_rel and audio_p.is_file():
             cmd.extend(["-i", str(audio_p)])
-        if use_ass:
-            cmd.extend(["-vf", f"ass=\x27{ass_path}\x27"])
+        cmd.extend(["-vf", f"ass=\x27{ass_path}\x27"])
         if audio_rel and audio_p.is_file():
             a_codec = ["-c:a", "copy"] if audio_p.suffix.lower() in (".m4a", ".aac") else ["-c:a", "aac", "-b:a", "192k"]
             cmd.extend(["-map", "0:v", "-map", "1:a", *a_codec, "-shortest"])
