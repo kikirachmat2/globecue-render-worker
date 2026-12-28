@@ -21,5 +21,9 @@ Inherits global right-hand rules from `~/.gemini/GEMINI.md`.
 - Deployment is push-driven via GitHub Actions (`git push origin main`).
 - When modifying workflow/render runtime logic, verify workflow registration and trigger/inspect a run status (`gh run list` / `gh run view` filtered via `context-mode`) until green.
 
-## 4. Mandatory Engineering Log & Upgrade Thinking
+## 4. Autonomous Self-Healing & Clean-Workstation Execution
+- **Self-Healing Pipeline**: Execute media sourcing -> fail-closed Vision QC -> Remotion 4.x with automatic FFmpeg fallback autonomously; never emit broken/black frames or stall past workflow timeout.
+- **Code-Only Workstation**: Author and run syntax/bundle checks locally only; execute all full video renders strictly on GitHub Actions runners (keep workstation clean of temp media).
+
+## 5. Mandatory Engineering Log & Upgrade Thinking
 - Append every non-trivial change to `docs/ENGINEERING_LOG.md` (sanitized for public repo!) with root-cause trace, verification proof, and 1–2 concrete Next-Level Upgrade proposals.
