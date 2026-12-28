@@ -2066,12 +2066,15 @@ def _download_and_verify_video(
 
 
 _STORY_PHOTO_POOL: List[Tuple[str, str]] = []
+_STORY_PHOTO_POOL_HEADLINE: str = ""
 
 
 def _prefetch_story_photo_pool(headline: str) -> None:
-    global _STORY_PHOTO_POOL
-    if _STORY_PHOTO_POOL:
+    global _STORY_PHOTO_POOL, _STORY_PHOTO_POOL_HEADLINE
+    if _STORY_PHOTO_POOL and _STORY_PHOTO_POOL_HEADLINE == headline:
         return
+    _STORY_PHOTO_POOL = []
+    _STORY_PHOTO_POOL_HEADLINE = headline
     skey = os.getenv("SERPER_API_KEY", "").strip()
     if skey and "serper" not in _DEAD_PROVIDERS:
         try:
@@ -2327,7 +2330,9 @@ def source_and_verify_media_v4(
             pcands = _gather_photo_candidates(query, seen_hashes, broll_q)
             picks = vision_tournament_pick(pcands, headline, spoken, min_score=7.2, target_object=target_obj)
             if not picks:
-                pcands2 = _gather_photo_candidates(f"{headline[:40]} {query.split()[0]}", seen_hashes, broll_q)
+                _q_first = query.split()[0] if query.split() else ""
+                _h_short = " ".join(headline.split()[:5])
+                pcands2 = _gather_photo_candidates(f"{_h_short} {_q_first}".strip(), seen_hashes, broll_q)
                 picks = vision_tournament_pick(pcands2, headline, spoken, min_score=6.5, target_object=target_obj)
             if picks:
                 img_b, meta, score = picks[0]
@@ -3076,16 +3081,25 @@ def run_v4_pipeline(slug: Optional[str], out_dir: Path, publish: bool = False, f
             qa["audio_qa_ok"] = (-16.5 <= float(qa["lufs"]) <= -12.5) and (float(qa.get("true_peak_db", -1.5)) <= -0.5)
 
     pa_post = qa.get("per_beat_audit") or {}
-    post_bad = sorted({
-        int(idx) - 1 for idx in (pa_post.get("failing_indices") or [])
-        if 1 <= int(idx) <= len(beats) and not beats[int(idx) - 1].get("isSot")
-    })
-    if post_bad and len(post_bad) <= 7 and (time.time() - t_pipe_start) < 720.0:
+    _bs_post = [float(x) for x in (pa_post.get("beat_scores") or []) if str(x).replace(".", "", 1).isdigit()]
+    _cm_post = (
+        {int(idx) - 1 for idx in (pa_post.get("cropped_indices") or []) if 1 <= int(idx) <= len(beats)}
+        | {int(idx) - 1 for idx in (pa_post.get("mismatched_indices") or []) if 1 <= int(idx) <= len(beats)}
+    )
+    _fail_post = {int(idx) - 1 for idx in (pa_post.get("failing_indices") or []) if 1 <= int(idx) <= len(beats)}
+    _pri = sorted(i for i in _cm_post if not beats[i].get("isSot"))
+    _rest = sorted(
+        (i for i in (_fail_post - _cm_post) if not beats[i].get("isSot")),
+        key=lambda i: (_bs_post[i] if i < len(_bs_post) else 10.0),
+    )
+    post_bad = (_pri + _rest)[:6]
+    if post_bad and (time.time() - t_pipe_start) < 720.0:
         logger.info("POST_RENDER_REVISION: healing %d failing beats %s", len(post_bad), [i + 1 for i in post_bad])
+        _h_short = " ".join(art["headline"].split()[:5])
         for i in post_bad:
             tobj = str(beats[i].get("targetObject") or "").strip()
             if tobj:
-                beats[i]["visualQuery"] = f"{tobj} {art['headline'][:40]}".strip()
+                beats[i]["visualQuery"] = f"{tobj} {_h_short}".strip()
             vid_cnt = sum(1 for bx in beats if bx.get("visualType") == "video")
             if beats[i].get("visualType") == "video" and vid_cnt > 4:
                 beats[i]["mediaRole"] = "real_news_photo"
@@ -3128,6 +3142,20 @@ def run_v4_pipeline(slug: Optional[str], out_dir: Path, publish: bool = False, f
         grid1_out, grid2_out, cov_out,
     )
     (out_dir / "zura_verdict.json").write_text(json.dumps(verdict, indent=2, ensure_ascii=False), encoding="utf-8")
+    logger.info(
+        "ZURA_VERDICT_SUMMARY: slug=%s verdict=%s floor_ok=%s zura=%s dims=%s cropped=%s mismatched=%s beat_avg=%s beat_min=%s failed_floor=%s reason=%s",
+        art["slug"],
+        verdict.get("verdict"),
+        verdict.get("floor_ok"),
+        verdict.get("zura_score"),
+        verdict.get("dimensions"),
+        qa.get("cropped_beats_count"),
+        qa.get("mismatched_beats_count"),
+        (qa.get("per_beat_audit") or {}).get("avg_beat_score"),
+        (qa.get("per_beat_audit") or {}).get("min_beat_score"),
+        verdict.get("failed_floor_gates"),
+        str(verdict.get("reasoning") or "")[:200],
+    )
 
     if defer:
         return {

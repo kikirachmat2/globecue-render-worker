@@ -64,14 +64,15 @@ jobs:
           sudo apt-get install -y -qq --no-install-recommends ffmpeg fonts-liberation fonts-dejavu-core libsndfile1 espeak-ng fontconfig
           sudo mkdir -p /usr/local/share/fonts/globecue
           sudo curl -fsSL --retry 2 -o /usr/local/share/fonts/globecue/PlusJakartaSans-ExtraBold.ttf \
-            "https://raw.githubusercontent.com/google/fonts/main/ofl/plusjakartasans/static/PlusJakartaSans-ExtraBold.ttf" || true
+            "https://github.com/tokotype/PlusJakartaSans/raw/master/fonts/ttf/PlusJakartaSans-ExtraBold.ttf" || true
           sudo curl -fsSL --retry 2 -o /usr/local/share/fonts/globecue/PlusJakartaSans-Bold.ttf \
-            "https://raw.githubusercontent.com/google/fonts/main/ofl/plusjakartasans/static/PlusJakartaSans-Bold.ttf" || true
+            "https://github.com/tokotype/PlusJakartaSans/raw/master/fonts/ttf/PlusJakartaSans-Bold.ttf" || true
           sudo curl -fsSL --retry 2 -o /usr/local/share/fonts/globecue/PlusJakartaSans-Medium.ttf \
-            "https://raw.githubusercontent.com/google/fonts/main/ofl/plusjakartasans/static/PlusJakartaSans-Medium.ttf" || true
+            "https://github.com/tokotype/PlusJakartaSans/raw/master/fonts/ttf/PlusJakartaSans-Medium.ttf" || true
           sudo curl -fsSL --retry 2 -o /usr/local/share/fonts/globecue/JetBrainsMono-Bold.ttf \
             "https://raw.githubusercontent.com/JetBrains/JetBrainsMono/master/fonts/ttf/JetBrainsMono-Bold.ttf" || true
           sudo fc-cache -f || true
+          ls -lh /usr/local/share/fonts/globecue/
 
       - name: Install Python Dependencies
         run: |
@@ -115,7 +116,7 @@ jobs:
           REEL_LOW_RAM_720P: "0"
           REEL_FFMPEG_PRESET: "veryfast"
           REEL_SKIP_YOUTUBE: "1"
-          REEL_PRE_HEAL_ROUNDS: "1"
+          REEL_PRE_HEAL_ROUNDS: "2"
           REEL_VAULT_TG_NOTIFY: "0"
           GITHUB_RUN_ID: ${{ github.run_id }}
           GITHUB_REPOSITORY: ${{ github.repository }}

@@ -329,6 +329,8 @@ def render_broadcast_reel_ffmpeg(
         fps = 16
     out_w, out_h = (720, 1280) if low_720 else (spec.WIDTH, spec.HEIGHT)
     pan_w, pan_h = (756, 1344) if low_720 else (1134, 2016)
+    ff_threads = "1" if low_720 else "0"
+    fit_resample = Image.Resampling.BILINEAR if low_720 else Image.Resampling.LANCZOS
     out_mp4.parent.mkdir(parents=True, exist_ok=True)
     beats: List[Dict[str, Any]] = props.get("beats") or []
     if not beats:
@@ -394,18 +396,18 @@ def render_broadcast_reel_ffmpeg(
                 cmd_seg = [
                     "ffmpeg", "-y", *in_args, "-i", str(ov_png), "-frames:v", str(n_frames), "-r", str(fps),
                     "-filter_complex", fc_seg, "-map", "[v]", "-an",
-                    "-c:v", "libx264", "-preset", preset, "-crf", "24", "-threads", "1",
+                    "-c:v", "libx264", "-preset", preset, "-crf", "24", "-threads", ff_threads,
                     str(seg_mp4),
                 ]
             else:
                 comp_jpg = tmp / f"comp_{idx:02d}.jpg"
                 with Image.open(media_p) as _pim:
-                    _pim_fit = ImageOps.fit(_pim.convert("RGB"), (out_w, out_h), method=Image.Resampling.BILINEAR, centering=(fx_frac, fy_frac)).convert("RGBA")
+                    _pim_fit = ImageOps.fit(_pim.convert("RGB"), (out_w, out_h), method=fit_resample, centering=(fx_frac, fy_frac)).convert("RGBA")
                 Image.alpha_composite(_pim_fit, ov_im).convert("RGB").save(comp_jpg, format="JPEG", quality=90)
                 cmd_seg = [
                     "ffmpeg", "-y", "-loop", "1", "-i", str(comp_jpg), "-frames:v", str(n_frames), "-r", str(fps),
                     "-vf", "format=yuv420p", "-an",
-                    "-c:v", "libx264", "-preset", preset, "-crf", "24", "-threads", "1",
+                    "-c:v", "libx264", "-preset", preset, "-crf", "24", "-threads", ff_threads,
                     str(seg_mp4),
                 ]
             subprocess.run(cmd_seg, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=180, check=True)
@@ -448,7 +450,7 @@ def render_broadcast_reel_ffmpeg(
                     "ffmpeg", "-y", "-loop", "1", "-i", str(outro_jpg),
                     "-frames:v", str(outro_frames), "-r", str(fps),
                     "-vf", f"scale={out_w}:{out_h},fps={fps},format=yuv420p", "-an",
-                    "-c:v", "libx264", "-preset", preset, "-crf", "24", "-threads", "1",
+                    "-c:v", "libx264", "-preset", preset, "-crf", "24", "-threads", ff_threads,
                     str(outro_mp4),
                 ],
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=90, check=True,
@@ -476,7 +478,7 @@ def render_broadcast_reel_ffmpeg(
             cmd.extend(["-map", "0:v", "-map", "1:a", *a_codec, "-shortest"])
         else:
             cmd.extend(["-an"])
-        cmd.extend(["-c:v", "libx264", "-preset", preset, "-crf", "24", "-threads", "1", "-pix_fmt", "yuv420p", str(out_mp4)])
+        cmd.extend(["-c:v", "libx264", "-preset", preset, "-crf", "24", "-threads", ff_threads, "-pix_fmt", "yuv420p", str(out_mp4)])
         subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=600, check=True)
 
     logger.info("FFMPEG_FALLBACK_RENDER_OK: %s", out_mp4)
