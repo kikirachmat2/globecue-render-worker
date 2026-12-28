@@ -1,0 +1,131 @@
+name: GlobeCue Broadcast Reel Worker (FFmpeg 1080p)
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Pipeline mode (vault_fill = stock rolling vault, single_slug = render 1 slug)"
+        required: false
+        type: choice
+        default: "vault_fill"
+        options:
+          - vault_fill
+          - single_slug
+      article_slug:
+        description: "Optional Supabase article slug (used in single_slug mode)"
+        required: false
+        default: ""
+      target_stock:
+        description: "Target rolling Vault stock count"
+        required: false
+        default: "3"
+      attempts:
+        description: "Max render attempts per vault_fill run (1-2)"
+        required: false
+        default: "2"
+      publish:
+        description: "Backward-compat input (worker only deposits to vault)"
+        required: false
+        type: boolean
+        default: false
+  schedule:
+    - cron: "0 2,14 * * *"
+
+concurrency:
+  group: globecue-render-worker
+  cancel-in-progress: false
+
+jobs:
+  render-reel:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Cache Pip Dependencies
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: pip-ffmpeg-worker-${{ hashFiles('.github/workflows/render-reel.yml') }}
+
+      - name: Cache Kokoro-82M ONNX Models
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/kokoro
+          key: kokoro-onnx-v1.0-models
+
+      - name: Install System Packages & Fonts
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends ffmpeg fonts-liberation fonts-dejavu-core libsndfile1 espeak-ng fontconfig
+          sudo mkdir -p /usr/local/share/fonts/globecue
+          sudo curl -fsSL --retry 2 -o /usr/local/share/fonts/globecue/PlusJakartaSans-ExtraBold.ttf \
+            "https://raw.githubusercontent.com/google/fonts/main/ofl/plusjakartasans/static/PlusJakartaSans-ExtraBold.ttf" || true
+          sudo curl -fsSL --retry 2 -o /usr/local/share/fonts/globecue/PlusJakartaSans-Bold.ttf \
+            "https://raw.githubusercontent.com/google/fonts/main/ofl/plusjakartasans/static/PlusJakartaSans-Bold.ttf" || true
+          sudo curl -fsSL --retry 2 -o /usr/local/share/fonts/globecue/PlusJakartaSans-Medium.ttf \
+            "https://raw.githubusercontent.com/google/fonts/main/ofl/plusjakartasans/static/PlusJakartaSans-Medium.ttf" || true
+          sudo curl -fsSL --retry 2 -o /usr/local/share/fonts/globecue/JetBrainsMono-Bold.ttf \
+            "https://raw.githubusercontent.com/JetBrains/JetBrainsMono/master/fonts/ttf/JetBrainsMono-Bold.ttf" || true
+          sudo fc-cache -f || true
+
+      - name: Install Python Dependencies
+        run: |
+          python3 -m pip install -q --upgrade pip
+          pip install -q curl_cffi edge-tts kokoro-onnx soundfile requests python-dotenv pillow opencv-python-headless scenedetect ftfy tldextract ddgs yt-dlp
+
+      - name: Download Kokoro-82M Models (if not cached)
+        run: |
+          mkdir -p ~/.cache/kokoro
+          if [ ! -s ~/.cache/kokoro/kokoro-v1.0.onnx ]; then
+            curl -fsSL --retry 3 -o ~/.cache/kokoro/kokoro-v1.0.onnx.tmp \
+              "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.onnx" \
+              && mv ~/.cache/kokoro/kokoro-v1.0.onnx.tmp ~/.cache/kokoro/kokoro-v1.0.onnx \
+              || rm -f ~/.cache/kokoro/kokoro-v1.0.onnx.tmp
+          fi
+          if [ ! -s ~/.cache/kokoro/voices-v1.0.bin ]; then
+            curl -fsSL --retry 3 -o ~/.cache/kokoro/voices-v1.0.bin.tmp \
+              "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin" \
+              && mv ~/.cache/kokoro/voices-v1.0.bin.tmp ~/.cache/kokoro/voices-v1.0.bin \
+              || rm -f ~/.cache/kokoro/voices-v1.0.bin.tmp
+          fi
+
+      - name: Run GlobeCue 1080p FFmpeg Broadcast Reel Pipeline
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          GLOBECUE_STORAGE_BUCKET: ${{ secrets.GLOBECUE_STORAGE_BUCKET }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_API_KEY_2: ${{ secrets.GEMINI_API_KEY_2 }}
+          GEMINI_API_KEY_3: ${{ secrets.GEMINI_API_KEY_3 }}
+          GEMINI_API_KEY_4: ${{ secrets.GEMINI_API_KEY_4 }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          GROQ_API_KEY_2: ${{ secrets.GROQ_API_KEY_2 }}
+          GROQ_API_KEY_3: ${{ secrets.GROQ_API_KEY_3 }}
+          GROQ_API_KEY_4: ${{ secrets.GROQ_API_KEY_4 }}
+          GROQ_API_KEY_5: ${{ secrets.GROQ_API_KEY_5 }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          SERPER_API_KEY: ${{ secrets.SERPER_API_KEY }}
+          TAVILY_API_KEY: ${{ secrets.TAVILY_API_KEY }}
+          PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
+          REEL_LOW_RAM_720P: "0"
+          REEL_FFMPEG_PRESET: "veryfast"
+          REEL_SKIP_YOUTUBE: "1"
+          REEL_PRE_HEAL_ROUNDS: "1"
+          REEL_VAULT_TG_NOTIFY: "0"
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          MODE: ${{ github.event.inputs.mode || 'vault_fill' }}
+          ARTICLE_SLUG: ${{ github.event.inputs.article_slug || '' }}
+          TARGET_STOCK: ${{ github.event.inputs.target_stock || '3' }}
+          ATTEMPTS: ${{ github.event.inputs.attempts || '2' }}
+        run: |
+          if [ "$MODE" = "single_slug" ] && [ -n "$ARTICLE_SLUG" ]; then
+            python3 -u engine/reel_studio_v4.py --slug "$ARTICLE_SLUG" --engine ffmpeg --out-dir /tmp/reel_out
+          else
+            python3 -u engine/reel_studio_v4.py --vault-fill --engine ffmpeg --target-stock "${TARGET_STOCK:-3}" --attempts "${ATTEMPTS:-2}" --out-dir /tmp/reel_out
+          fi

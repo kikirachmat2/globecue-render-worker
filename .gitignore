@@ -1,0 +1,9 @@
+.env
+.env.*
+__pycache__/
+*.py[cod]
+tmp/
+.venv/
+*.mp4
+*.log
+.DS_Store
