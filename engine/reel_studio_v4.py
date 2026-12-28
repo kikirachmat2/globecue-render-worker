@@ -75,6 +75,11 @@ BLOCKED_STOCK_DOMAINS = (
     "lookaside.instagram.com", "simplemomproject.com", "ytimg.com",
     "artstation.com", "deviantart.com", "dribbble.com", "behance.net",
     "canva.com", "redd.it", "imgur.com", "pinimg.com", "giphy.com", "tenor.com",
+    "stockcake.com", "pngtree.com", "cleanpng.com", "pngwing.com", "pngitem.com",
+    "kindpng.com", "favpng.com", "seekpng.com", "toppng.com", "nicepng.com",
+    "vectorstock.com", "clipartmax.com", "clipart", "lovepik.com", "pikbest.com",
+    "rawpixel.com", "pxfuel.com", "wallpaperflare.com", "peakpx.com",
+    "lexica.art", "prompthero.com", "nightcafe.studio",
 )
 
 CDN_JUNK_TOKENS = {
@@ -2973,7 +2978,7 @@ def pre_render_visual_audit_and_heal(
         for i in fix_list:
             tobj = str(beats[i].get("targetObject") or "").strip()
             if tobj:
-                beats[i]["visualQuery"] = f"{tobj} {headline[:40]}".strip()
+                beats[i]["visualQuery"] = f"{tobj} {' '.join(headline.split()[:5])}".strip()
             vid_cnt = sum(1 for bx in beats if bx.get("visualType") == "video")
             if rnd >= 2 and beats[i].get("visualType") == "video" and vid_cnt > 4:
                 beats[i]["mediaRole"] = "real_news_photo"
@@ -3080,29 +3085,36 @@ def run_v4_pipeline(slug: Optional[str], out_dir: Path, publish: bool = False, f
                 qa["true_peak_db"] = rep_i["new_true_peak_db"]
             qa["audio_qa_ok"] = (-16.5 <= float(qa["lufs"]) <= -12.5) and (float(qa.get("true_peak_db", -1.5)) <= -0.5)
 
-    pa_post = qa.get("per_beat_audit") or {}
-    _bs_post = [float(x) for x in (pa_post.get("beat_scores") or []) if str(x).replace(".", "", 1).isdigit()]
-    _cm_post = (
-        {int(idx) - 1 for idx in (pa_post.get("cropped_indices") or []) if 1 <= int(idx) <= len(beats)}
-        | {int(idx) - 1 for idx in (pa_post.get("mismatched_indices") or []) if 1 <= int(idx) <= len(beats)}
-    )
-    _fail_post = {int(idx) - 1 for idx in (pa_post.get("failing_indices") or []) if 1 <= int(idx) <= len(beats)}
-    _pri = sorted(i for i in _cm_post if not beats[i].get("isSot"))
-    _rest = sorted(
-        (i for i in (_fail_post - _cm_post) if not beats[i].get("isSot")),
-        key=lambda i: (_bs_post[i] if i < len(_bs_post) else 10.0),
-    )
-    post_bad = (_pri + _rest)[:6]
-    if post_bad and (time.time() - t_pipe_start) < 720.0:
-        logger.info("POST_RENDER_REVISION: healing %d failing beats %s", len(post_bad), [i + 1 for i in post_bad])
-        _h_short = " ".join(art["headline"].split()[:5])
+    _h_short = " ".join(art["headline"].split()[:5])
+    for post_rnd in range(1, 3):
+        pa_post = qa.get("per_beat_audit") or {}
+        _bs_post = [float(x) for x in (pa_post.get("beat_scores") or []) if str(x).replace(".", "", 1).isdigit()]
+        _cm_post = (
+            {int(idx) - 1 for idx in (pa_post.get("cropped_indices") or []) if 1 <= int(idx) <= len(beats)}
+            | {int(idx) - 1 for idx in (pa_post.get("mismatched_indices") or []) if 1 <= int(idx) <= len(beats)}
+        )
+        _fail_post = {int(idx) - 1 for idx in (pa_post.get("failing_indices") or []) if 1 <= int(idx) <= len(beats)}
+        _pri = sorted(i for i in _cm_post if not beats[i].get("isSot"))
+        _rest = sorted(
+            (i for i in (_fail_post - _cm_post) if not beats[i].get("isSot")),
+            key=lambda i: (_bs_post[i] if i < len(_bs_post) else 10.0),
+        )
+        post_bad = (_pri + _rest)[:6]
+        if not post_bad or (time.time() - t_pipe_start) >= 840.0:
+            break
+        logger.info("POST_RENDER_REVISION_R%d: healing %d failing beats %s", post_rnd, len(post_bad), [i + 1 for i in post_bad])
         for i in post_bad:
-            tobj = str(beats[i].get("targetObject") or "").strip()
-            if tobj:
-                beats[i]["visualQuery"] = f"{tobj} {_h_short}".strip()
             vid_cnt = sum(1 for bx in beats if bx.get("visualType") == "video")
-            if beats[i].get("visualType") == "video" and vid_cnt > 4:
-                beats[i]["mediaRole"] = "real_news_photo"
+            if post_rnd == 2:
+                beats[i]["visualQuery"] = f"{_h_short} news photo".strip()
+                if beats[i].get("visualType") != "video" or vid_cnt > 2:
+                    beats[i]["mediaRole"] = "real_news_photo"
+            else:
+                tobj = str(beats[i].get("targetObject") or "").strip()
+                if tobj:
+                    beats[i]["visualQuery"] = f"{tobj} {_h_short}".strip()
+                if beats[i].get("visualType") == "video" and vid_cnt > 4:
+                    beats[i]["mediaRole"] = "real_news_photo"
         beats, media_stats, _ = source_and_verify_media_v4(
             art, beats, job_id, sb["mood"], only_indices=post_bad, seen_hashes=seen_hashes, seen_vids=seen_vids
         )

@@ -43,6 +43,11 @@ _BLOCKED_IMG_DOMAINS = (
     "123rf.com", "depositphotos.com", "vecteezy.com", "gettyimages.com",
     "stock.adobe.com", "freepik.com", "pinterest.com", "pinimg.com",
     "behance.net", "dribbble.com", "canva.com", "artstation.com", "deviantart.com",
+    "stockcake.com", "pngtree.com", "cleanpng.com", "pngwing.com", "pngitem.com",
+    "kindpng.com", "favpng.com", "seekpng.com", "toppng.com", "nicepng.com",
+    "vectorstock.com", "clipartmax.com", "clipart", "lovepik.com", "pikbest.com",
+    "rawpixel.com", "pxfuel.com", "wallpaperflare.com", "peakpx.com",
+    "lexica.art", "prompthero.com", "nightcafe.studio",
 )
 
 
@@ -58,7 +63,8 @@ def search_real_photos_ddg(query: str, max_results: int = 8) -> List[Dict[str, s
             if not img.startswith(("http://", "https://")):
                 continue
             low = img.lower()
-            if any(b in low for b in _BLOCKED_IMG_DOMAINS):
+            src_low = src.lower()
+            if any(b in low or b in src_low for b in _BLOCKED_IMG_DOMAINS):
                 continue
             out.append({"url": img, "source": src})
             if len(out) >= max_results:
