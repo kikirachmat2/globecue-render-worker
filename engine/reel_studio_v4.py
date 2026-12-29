@@ -175,6 +175,18 @@ def _sambanova_keys() -> List[str]:
     return keys
 
 
+def _encode_vision_jpeg_b64(path: Path, max_side: int = 1024, quality: int = 75) -> str:
+    try:
+        with Image.open(path) as im:
+            im = im.convert("RGB")
+            im.thumbnail((max_side, max_side))
+            buf = io.BytesIO()
+            im.save(buf, format="JPEG", quality=quality, optimize=True)
+            return base64.b64encode(buf.getvalue()).decode("ascii")
+    except Exception:
+        return base64.b64encode(path.read_bytes()).decode("ascii")
+
+
 def _call_sambanova_vision_json(prompt: str, imgs_b64: List[str]) -> Optional[Dict[str, Any]]:
     keys = _sambanova_keys()
     if not keys or not imgs_b64:
@@ -190,6 +202,8 @@ def _call_sambanova_vision_json(prompt: str, imgs_b64: List[str]) -> Optional[Di
                 json={"model": "gemma-4-31B-it", "messages": [{"role": "user", "content": content}], "temperature": 0.15, "max_tokens": 1200},
                 timeout=20,
             )
+            if r.status_code != 200:
+                logger.warning("VISION_HTTP provider=openrouter model=%s status=%s body=%s", model, r.status_code, (r.text or "")[:120])
             if r.status_code == 200:
                 txt = (r.json().get("choices") or [{}])[0].get("message", {}).get("content", "")
                 s, e = txt.find("{"), txt.rfind("}")
@@ -305,6 +319,8 @@ def _call_groq_vision_json(prompt: str, imgs_b64: List[str]) -> Optional[Dict[st
                     json={"model": model, "messages": [{"role": "user", "content": content}], "temperature": 0.15, "max_tokens": 1500},
                     timeout=25,
                 )
+                if r.status_code != 200:
+                    logger.warning("VISION_HTTP provider=groq model=%s status=%s body=%s", model, r.status_code, (r.text or "")[:120])
                 if r.status_code == 200:
                     txt = (r.json().get("choices") or [{}])[0].get("message", {}).get("content", "")
                     s, e = txt.find("{"), txt.rfind("}")
@@ -3373,7 +3389,7 @@ def zura_supreme_verdict_v4(dossier: Dict[str, Any], grid1: Path, grid2: Path, c
     b64s: List[str] = []
     for p in (cover_jpg, grid1, grid2):
         if p.exists():
-            b = base64.b64encode(p.read_bytes()).decode("ascii")
+            b = _encode_vision_jpeg_b64(p)
             parts.append({"inline_data": {"mime_type": "image/jpeg", "data": b}})
             b64s.append(b)
 
