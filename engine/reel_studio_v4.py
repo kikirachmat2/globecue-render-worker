@@ -235,7 +235,7 @@ def _call_gemini_json(prompt: str, inline_parts: Optional[List[Dict[str, Any]]] 
         for model in ("gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-flash-lite-latest", "gemini-3-flash-preview"):
             if (key, model) not in attempts:
                 attempts.append((key, model))
-    req_timeout = 28 if inline_parts else 14
+    req_timeout = 15 if inline_parts else 12
     for key, model in attempts:
         if _GEMINI_COOLDOWN.get((key, model), 0.0) > now_ts:
             continue
@@ -647,6 +647,15 @@ def select_best_daily_story(slug: Optional[str] = None, publish: bool = False, f
         fresh = [a for a in rows if str(a.get("slug") or "") not in recent_slugs]
         if fresh:
             rows = fresh
+        if os.getenv("REEL_SKIP_YOUTUBE", "0") == "1":
+            _sport_re = re.compile(r"\b(premier league|champions league|ufc|scores late|equaliser|loses to|wants to fight|leads .* in .* match)\b", re.I)
+            non_sports = [
+                a for a in rows
+                if str(a.get("category") or "").lower() != "sports"
+                and not _sport_re.search(str(a.get("title") or ""))
+            ]
+            if non_sports:
+                rows = non_sports
         pref = [str(s) for s in (lyra_dir.get("preferred_slugs") or []) if s]
         if pref:
             pref_rank = {s: idx for idx, s in enumerate(pref)}
