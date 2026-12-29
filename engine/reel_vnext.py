@@ -20,6 +20,10 @@ from typing import Any, Dict, List, Optional, Tuple
 import requests
 from PIL import Image
 
+ROOT_DIR = Path(__file__).resolve().parent.parent
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
+
 from engine.reel_queue import (
     delete_objects,
     load_queue,
@@ -29,7 +33,6 @@ from engine.reel_queue import (
     upload_file,
 )
 
-ROOT_DIR = Path(__file__).resolve().parent.parent
 REMOTION_DIR = ROOT_DIR / "remotion"
 FPS = 30
 CATEGORY_WEIGHT = {"tech": 5, "economy": 4, "culture": 4, "sports": 3, "world": 2}
