@@ -38,8 +38,8 @@ export const RemotionRoot: React.FC = () => {
         height={1920}
         defaultProps={defaultProps}
         calculateMetadata={({ props }) => ({
-          durationInFrames: Math.max(60, props.totalFrames || 180),
-          fps: props.fps || 30,
+          durationInFrames: Math.max(60, Number(props.totalFrames || 180)),
+          fps: Number(props.fps || 30),
         })}
       />
       <Composition

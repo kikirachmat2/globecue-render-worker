@@ -27,7 +27,7 @@ export interface CaptionChunk {
   endFrame: number;
 }
 
-export interface ReelV2Props {
+export type ReelV2Props = {
   title: string;
   category: string;
   sourceName: string;
