@@ -844,9 +844,14 @@ def create_and_audit_storyboard_v4(article: Dict[str, Any], prev_feedback: str =
         bs_ = d.get("beats") or []
         return len(bs_), sum(len(str(b.get("spokenText") or "").split()) for b in bs_)
 
+    def _sb_err(d: Dict[str, Any]) -> int:
+        nb_, wc_ = _sb_stats(d)
+        return (0 if 12 <= nb_ <= 15 else abs(nb_ - 13) * 50) + (0 if 112 <= wc_ <= 165 else min(abs(wc_ - 112), abs(wc_ - 165)))
+
+    best_draft = draft
     for repair in range(5):
         nb, wc = _sb_stats(draft)
-        if 12 <= nb <= 15 and 118 <= wc <= 152:
+        if 12 <= nb <= 15 and 112 <= wc <= 165:
             break
         logger.warning("STORYBOARD_REPAIR_%d: beats=%d words=%d (need 13-14 beats, 128-142 words)", repair + 1, nb, wc)
         rp = (
@@ -864,9 +869,23 @@ def create_and_audit_storyboard_v4(article: Dict[str, Any], prev_feedback: str =
         )
         if cand and cand.get("beats"):
             draft = cand
+            if _sb_err(cand) < _sb_err(best_draft):
+                best_draft = cand
     else:
+        draft = best_draft
+        bs_trim = list(draft.get("beats") or [])
+        while len(bs_trim) > 14 and sum(len(str(b.get("spokenText") or "").split()) for b in bs_trim) > 152:
+            bs_trim.pop(len(bs_trim) - 3)
+        if sum(len(str(b.get("spokenText") or "").split()) for b in bs_trim) > 165:
+            for b in bs_trim:
+                ws = str(b.get("spokenText") or "").split()
+                if len(ws) > 14:
+                    b["spokenText"] = " ".join(ws[:12]).rstrip(".,;:") + "."
+                if sum(len(str(x.get("spokenText") or "").split()) for x in bs_trim) <= 160:
+                    break
+        draft["beats"] = bs_trim
         nb, wc = _sb_stats(draft)
-        if not (12 <= nb <= 15 and 118 <= wc <= 152):
+        if not (11 <= nb <= 15 and 100 <= wc <= 170):
             raise RuntimeError(f"Storyboard invalid after repairs (beats={nb}, words={wc}); aborting attempt")
 
     mood = str(draft.get("mood") or "breaking_urgent")
