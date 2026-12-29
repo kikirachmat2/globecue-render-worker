@@ -1,0 +1,95 @@
+name: Render GlobeCue Reels vNext
+
+on:
+  schedule:
+    - cron: "0 2,8,14 * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Bypass max_stock=3 check"
+        required: false
+        default: "false"
+      max_slots:
+        description: "Parallel slots to run (1 or 2)"
+        required: false
+        default: "2"
+
+concurrency:
+  group: globecue-reel-vnext
+  cancel-in-progress: false
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        slot: [0, 1]
+    steps:
+      - name: Skip slot if max_slots == 1
+        id: gate
+        run: |
+          if [ "${{ github.event.inputs.max_slots || '2' }}" = "1" ] && [ "${{ matrix.slot }}" = "1" ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v4
+        if: steps.gate.outputs.skip == 'false'
+
+      - uses: actions/setup-python@v5
+        if: steps.gate.outputs.skip == 'false'
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - uses: actions/setup-node@v4
+        if: steps.gate.outputs.skip == 'false'
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: remotion/package-lock.json
+
+      - name: Install system & Python deps
+        if: steps.gate.outputs.skip == 'false'
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg libnss3 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libasound2t64 || true
+          pip install -q -r requirements.txt
+
+      - name: Cache Kokoro TTS models
+        if: steps.gate.outputs.skip == 'false'
+        id: kokoro-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/kokoro
+          key: kokoro-v1.0-models
+
+      - name: Download Kokoro TTS models if cache miss
+        if: steps.gate.outputs.skip == 'false' && steps.kokoro-cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/.cache/kokoro
+          curl -fsSL -o ~/.cache/kokoro/kokoro-v1.0.onnx "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.onnx"
+          curl -fsSL -o ~/.cache/kokoro/voices-v1.0.bin "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin"
+
+      - name: Install Remotion deps & ensure browser
+        if: steps.gate.outputs.skip == 'false'
+        working-directory: remotion
+        run: |
+          npm ci --no-audit --no-fund
+          npx remotion browser ensure
+
+      - name: Run Zero-LLM Reel vNext Builder
+        if: steps.gate.outputs.skip == 'false'
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          GLOBECUE_STORAGE_BUCKET: ${{ secrets.GLOBECUE_STORAGE_BUCKET || 'globecue-media' }}
+          REEL_MATRIX_SLOT: ${{ matrix.slot }}
+        run: |
+          FORCE_FLAG=""
+          if [ "${{ github.event.inputs.force || 'false' }}" = "true" ]; then
+            FORCE_FLAG="--force"
+          fi
+          python3 engine/reel_vnext.py --slot "${{ matrix.slot }}" --max-stock 3 $FORCE_FLAG
