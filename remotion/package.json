@@ -1,12 +1,14 @@
 {
-  "name": "globecue-remotion-vnext",
-  "version": "2.0.0",
+  "name": "globecue-remotion-v3",
+  "version": "3.0.0",
   "private": true,
   "scripts": {
     "build": "tsc --noEmit"
   },
   "dependencies": {
     "@remotion/cli": "4.0.552",
+    "@remotion/google-fonts": "4.0.552",
+    "@remotion/media-utils": "4.0.552",
     "react": "19.0.0",
     "react-dom": "19.0.0",
     "remotion": "4.0.552"

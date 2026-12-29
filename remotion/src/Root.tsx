@@ -1,24 +1,23 @@
 import React from "react";
 import { Composition } from "remotion";
-import { ReelV2Composition } from "./ReelV2Composition";
-import { CoverV2Composition } from "./CoverV2Composition";
-import { ReelV2Props } from "./types";
+import { ReelV3Composition } from "./ReelV3Composition";
+import { CoverV3Composition } from "./CoverV3Composition";
+import { ReelV3Props } from "./types";
 
-const defaultProps: ReelV2Props = {
-  title: "Global Markets Shift Toward Clean Grid Infrastructure",
-  category: "economy",
+const defaultProps: ReelV3Props = {
+  title: "Editorial Prototype",
+  category: "tech",
   sourceName: "GlobeCue",
   totalFrames: 180,
   fps: 30,
   audioSrc: "",
-  scenes: [
+  beats: [
     {
-      id: "s1_hook",
-      visualType: "hero_photo",
-      eyebrow: "ECONOMY",
-      headline: "Global Markets Shift Toward Clean Grid Infrastructure",
-      displayText: "Major utilities are accelerating grid storage upgrades.",
-      narration: "Major utilities are accelerating grid storage upgrades.",
+      id: "b1",
+      visualType: "newspaper_hook",
+      theme: "dark",
+      narration: "Editorial prototype.",
+      headline: "Editorial Prototype",
       startFrame: 0,
       durationInFrames: 180,
     },
@@ -30,8 +29,8 @@ export const RemotionRoot: React.FC = () => {
   return (
     <>
       <Composition
-        id="GlobeCueReelV2"
-        component={ReelV2Composition}
+        id="GlobeCueReelV3"
+        component={ReelV3Composition}
         durationInFrames={180}
         fps={30}
         width={1080}
@@ -43,8 +42,8 @@ export const RemotionRoot: React.FC = () => {
         })}
       />
       <Composition
-        id="GlobeCueCoverV2"
-        component={CoverV2Composition}
+        id="GlobeCueCoverV3"
+        component={CoverV3Composition}
         durationInFrames={1}
         fps={30}
         width={1080}

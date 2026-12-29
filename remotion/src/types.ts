@@ -1,39 +1,52 @@
 export type VisualType =
-  | "hero_photo"
-  | "inline_photo"
-  | "data_card"
-  | "quote_card"
-  | "editorial_card"
-  | "impact_card"
-  | "outro_photo";
+  | "newspaper_hook"
+  | "broll_full"
+  | "split_editorial"
+  | "map_zoom"
+  | "data_overlay"
+  | "paper_quote"
+  | "closing_broll";
 
-export interface ReelScene {
+export type BeatItem = {
   id: string;
   visualType: VisualType;
-  eyebrow: string;
-  headline: string;
-  displayText: string;
+  theme: "light" | "dark";
   narration: string;
-  credit?: string;
+  headline?: string;
+  highlightPhrase?: string;
+  kicker?: string;
+  statValue?: string;
+  statLabel?: string;
+  sourceTag?: string;
   imageSrc?: string;
-  aspectRatio?: number;
+  videoSrc?: string;
+  lat?: number;
+  lon?: number;
+  placeLabel?: string;
   startFrame: number;
   durationInFrames: number;
-}
+};
 
-export interface CaptionChunk {
-  text: string;
+export type WordTiming = {
+  word: string;
   startFrame: number;
   endFrame: number;
-}
+};
 
-export type ReelV2Props = {
+export type CaptionPhrase = {
+  words: WordTiming[];
+  startFrame: number;
+  endFrame: number;
+  theme: "light" | "dark";
+};
+
+export type ReelV3Props = {
   title: string;
   category: string;
   sourceName: string;
   totalFrames: number;
   fps: number;
   audioSrc: string;
-  scenes: ReelScene[];
-  captions: CaptionChunk[];
-}
+  beats: BeatItem[];
+  captions: CaptionPhrase[];
+};

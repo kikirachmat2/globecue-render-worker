@@ -1,103 +1,61 @@
-"""Unit tests for GlobeCue Reels vNext (Zero-LLM)."""
+"""Unit tests for GlobeCue Editorial v3."""
 
 from __future__ import annotations
 
-import json
 import sys
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from engine.reel_queue import merge_queue_items
-from engine.reel_vnext import (
-    build_reel_plan,
-    normalize_key_figures,
-    pick_candidate_article,
-)
+from engine.reel_vnext import build_editorial_beats, verify_global_subtitle_sync
+from engine.visual_researcher import detect_geo_location, research_article_visuals
 
 
-def _sample_article(slug: str = "test-story", swapped_kf: bool = False, with_inline: bool = True) -> dict:
-    kf = (
-        [
-            {"label": "Sony updated its privacy policy to allow user data in AI model training.", "value": "THE NEWS"},
-            {"label": "Players currently lack an explicit opt-out toggle in console settings.", "value": "WHY IT MATTERS"},
-            {"label": "Regulators in Europe may review the new policy language next quarter.", "value": "WHAT'S NEXT"},
-        ]
-        if swapped_kf
-        else [
-            {"label": "THE NEWS", "value": "Sony updated its privacy policy to allow user data in AI model training."},
-            {"label": "WHY IT MATTERS", "value": "Players currently lack an explicit opt-out toggle in console settings."},
-            {"label": "WHAT'S NEXT", "value": "Regulators in Europe may review the new policy language next quarter."},
-        ]
-    )
-    blocks = [
-        {"type": "paragraph", "text": "Sony recently updated its privacy policy to include machine learning development across its platform. The revised terms apply to millions of active PlayStation accounts worldwide."},
-        {"type": "quote", "text": "Clear user consent remains the central benchmark for digital platform trust."},
-        {"type": "paragraph", "text": "Industry analysts expect other major console makers to clarify their own data rules later this year."},
-        {"type": "paragraph", "text": "Consumer advocacy groups have already requested clearer opt-out controls for gamers."},
-    ]
-    if with_inline:
-        blocks.insert(1, {"type": "inline_image", "url": "https://example.com/inline.jpg", "caption": "Console", "credit": "Photo: Wire"})
+def _sample_article():
     return {
-        "slug": slug,
-        "title": "PlayStation updates privacy policy regarding AI training data",
-        "standfirst": "Did you know that Sony updated its privacy policy to include AI model training across user accounts?",
+        "slug": "china-ai-data-centers-debt",
+        "title": "Traditional Chinese companies load up on debt for AI data centers",
+        "standfirst": "Industrial firms across China are borrowing billions to build AI computing hubs.",
         "category": "tech",
         "hero_image_url": "https://example.com/hero.webp",
-        "hero_credit": "Photo: Dexerto / Wire",
-        "key_figures": kf,
-        "body_blocks": blocks,
-        "sources": [{"name": "Dexerto", "url": "https://dexerto.com/example"}],
-        "published_at": "2026-12-29T10:00:00+00:00",
+        "body_blocks": [
+            {"type": "paragraph", "text": "Steel and textile manufacturers are pivoting toward server farms to capture AI demand."},
+            {"type": "paragraph", "text": "Analysts warn that rapid debt expansion could pressure balance sheets if utilization lags."},
+        ],
+        "sources": [{"name": "Reuters", "url": "https://reuters.com"}],
     }
 
 
-def test_normalize_key_figures_swapped_and_truncated():
-    kf = normalize_key_figures([
-        {"label": "Short truncated text", "value": "THE NEWS"},
-        {"label": "Full complete sentence explaining why this policy shift matters globally.", "value": "WHY IT MATTERS"},
-    ])
-    assert "THE NEWS" not in kf
-    assert kf["WHY IT MATTERS"].startswith("Full complete sentence")
+def test_detect_geo_location():
+    geo = detect_geo_location("Traditional Chinese companies load up on debt", "")
+    assert geo is not None
+    assert geo[2] == "China"
 
 
-def test_build_reel_plan_handles_swapped_kf_and_inline_photo():
-    plan = build_reel_plan(_sample_article(swapped_kf=True, with_inline=True))
-    assert len(plan["scenes"]) == 6
-    assert plan["scenes"][0]["visualType"] == "hero_photo"
-    assert plan["scenes"][2]["visualType"] == "inline_photo"
-    assert plan["scenes"][3]["visualType"] == "quote_card"
-    assert "Did you know" not in plan["scenes"][0]["narration"]
-    assert "—" not in json.dumps(plan)
+def test_visual_researcher_skips_dry_articles():
+    dry = {"slug": "dry", "title": "Dry", "hero_image_url": "", "category": "world"}
+    with patch("engine.visual_researcher.search_pixabay_videos", return_value=[]):
+        assert research_article_visuals([dry], "key", min_clips=4) is None
 
 
-def test_build_reel_plan_falls_back_cleanly_without_inline_or_quote():
-    art = _sample_article(swapped_kf=False, with_inline=False)
-    art["body_blocks"] = [b for b in art["body_blocks"] if b["type"] != "quote"]
-    plan = build_reel_plan(art)
-    assert len(plan["scenes"]) == 6
-    assert plan["scenes"][2]["visualType"] == "editorial_card"
-    assert plan["scenes"][3]["visualType"] == "editorial_card"
+def test_build_editorial_beats_and_global_subtitle_sync():
+    art = _sample_article()
+    with patch("engine.reel_vnext._generate_10_beat_script_llm", return_value=None):
+        beats = build_editorial_beats(art, ["c0.mp4", "c1.mp4", "c2.mp4", "c3.mp4"], "hero.jpg")
+    assert len(beats) == 10
+    assert beats[0]["visualType"] == "newspaper_hook"
+    assert beats[3]["visualType"] == "map_zoom"
 
-
-def test_pick_candidate_article_skips_queued_and_separates_slots():
-    a1 = _sample_article("slug-1")
-    a2 = _sample_article("slug-2")
-    a2["title"] = "Second distinct global economy story for slot one"
-    a3 = _sample_article("slug-3")
-    a3["title"] = "Third distinct world affairs story already ready"
-    queue = {"items": [{"slug": "slug-3", "status": "READY", "updated_at": 9999999999.0}]}
-    c0 = pick_candidate_article([a1, a2, a3], queue, slot=0)
-    c1 = pick_candidate_article([a1, a2, a3], queue, slot=1)
-    assert c0 is not None and c1 is not None
-    assert c0["slug"] != c1["slug"]
-    assert c0["slug"] != "slug-3" and c1["slug"] != "slug-3"
-
-
-def test_merge_queue_items_prefers_published_over_ready():
-    merged = merge_queue_items(
-        [{"slug": "s1", "status": "READY", "updated_at": 200.0}],
-        [{"slug": "s1", "status": "PUBLISHED", "updated_at": 100.0}],
-    )
-    assert len(merged) == 1
-    assert merged[0]["status"] == "PUBLISHED"
+    # Simulate global-timeline captions across all 10 beats
+    captions = []
+    cursor = 0
+    for b in beats:
+        b["startFrame"] = cursor
+        b["durationInFrames"] = 120
+        words = [{"word": w, "startFrame": cursor + 10, "endFrame": cursor + 100} for w in b["narration"].split()[:4]]
+        captions.append({"words": words, "startFrame": cursor + 5, "endFrame": cursor + 115, "theme": b["theme"]})
+        cursor += 120
+    res = verify_global_subtitle_sync(captions, beats, duration_sec=cursor / 30.0)
+    assert res["ok"] is True
+    assert res["matched_beats"] == 10
