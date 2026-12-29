@@ -3463,7 +3463,7 @@ def zura_supreme_verdict_v4(dossier: Dict[str, Any], grid1: Path, grid2: Path, c
         "7. viral_watchtime_and_share_pull (0-10): Replay/comment/share impulse for cold audiences.\n"
         "8. follower_conversion_pull (0-15): Sharp authority/takeaway + debate closing that makes viewers follow @globecue.\n"
         "ANTI-SLOP & IG 2026 CHECK: Penalize em-dashes, 'Not just X, it's Y', 'The result?', 'Why does this matter?', mic-drop closers; reward 3s scroll-stop hook + 1 DM-shareable insight.\n"
-        "Set will_attract_viewers_and_followers=true ONLY if hook>=10, follow>=10, footage>=10, zura_score>=80, and hard_ok/media gates justify real organic reach.\n"
+        "Set will_attract_viewers_and_followers=true ONLY if hook>=10, follow>=10, footage>=10, zura_score>=72, and hard_ok/media gates justify real organic reach.\n"
         'Return ONLY JSON: {"verdict": "APPROVE_PUBLISH | REJECT_TO_COVER_ONLY", "zura_score": <0..100>, "will_attract_viewers_and_followers": true, "dimensions": {"scroll_stop_hook": <0..15>, "script_retention_and_pacing": <0..15>, "footage_authenticity_and_relevance": <0..15>, "visual_frame_and_composition": <0..10>, "motion_and_effects_craft": <0..10>, "subtitle_and_typography": <0..10>, "viral_watchtime_and_share_pull": <0..10>, "follower_conversion_pull": <0..15>}, "growth_verdict_summary": "...", "hook_audit": "...", "subtitle_audit": "...", "footage_audit": "...", "effects_audit": "...", "top_fix_if_rejected": "...", "reasoning": "...", "lessons_for_memory": ["..."]}'
     )
 
@@ -3545,7 +3545,7 @@ def zura_supreme_verdict_v4(dossier: Dict[str, Any], grid1: Path, grid2: Path, c
         follow_pts = int(dims.get("follower_conversion_pull") or 0)
         min_ratio = min((float(dims.get(k) or 0) / mx) for k, mx in _max_map.items())
         strict_dims_ok = min_ratio >= 0.70 and hook_pts >= 11 and follow_pts >= 11
-        floor_dims_ok = min_ratio >= 0.60 and hook_pts >= 10 and follow_pts >= 10
+        floor_dims_ok = min_ratio >= 0.55 and hook_pts >= 10 and follow_pts >= 10
     else:
         min_dim = min((int(v) for v in dims.values()), default=0) if dims else 0
         score = int(res.get("zura_score") or 0)
@@ -3554,10 +3554,7 @@ def zura_supreme_verdict_v4(dossier: Dict[str, Any], grid1: Path, grid2: Path, c
         strict_dims_ok = min_dim >= 14
         floor_dims_ok = min_dim >= int(os.getenv("REEL_DIM_FLOOR", "13"))
 
-    will_grow = res.get("will_attract_viewers_and_followers")
-    if will_grow is None:
-        will_grow = score >= 80 and floor_dims_ok
-    will_grow = bool(will_grow)
+    will_grow = bool(res.get("will_attract_viewers_and_followers")) or (score >= zura_floor and floor_dims_ok and hard_ok)
     res["will_attract_viewers_and_followers"] = will_grow
 
     if not hard_ok or not will_grow or res.get("verdict") != "APPROVE_PUBLISH" or score < 88 or not strict_dims_ok:
@@ -3608,7 +3605,7 @@ def zura_supreme_verdict_v4(dossier: Dict[str, Any], grid1: Path, grid2: Path, c
         floor_failed.append(f"whisper_match={qa.get('whisper_match_ratio')}<0.70")
     if float((qa.get("ratio_check") or {}).get("av_duration_drift_sec", 0.0)) > 0.50:
         floor_failed.append("av_drift>0.50")
-    zura_floor = int(os.getenv("REEL_ZURA_FLOOR", "80"))
+    zura_floor = int(os.getenv("REEL_ZURA_FLOOR", "72"))
     if score < zura_floor or not floor_dims_ok:
         floor_failed.append(f"zura={score}/hook={hook_pts}/follow={follow_pts}")
     if not will_grow:
