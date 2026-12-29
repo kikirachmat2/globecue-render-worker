@@ -502,3 +502,118 @@ def vault_summary(vault: Dict[str, Any], today_wib: Optional[str] = None) -> Dic
             for it in ready
         ],
     }
+
+
+LEARNING_OBJECT_PATH = "reels/state/reel_learning.json"
+SAFE_NEWS_DOMAINS = {
+    "reuters", "apnews", "bloomberg", "bbc", "cnn", "cnbc", "globecue",
+    "wikimedia", "nasa", "pixabay", "nytimes", "theguardian", "ft", "wsj",
+    "techcrunch", "theverge", "electrek", "variety",
+}
+
+
+def load_reel_learning() -> Dict[str, Any]:
+    """Load persistent cloud learning memory (bad domains/authors + QC lessons)."""
+    default: Dict[str, Any] = {
+        "bad_domains": [],
+        "bad_video_authors": [],
+        "failure_lessons": [],
+        "winning_lessons": [],
+        "updated_at": 0.0,
+    }
+    sb_url, _, bucket = _sb_cfg()
+    if not sb_url:
+        return default
+    try:
+        r = requests.get(
+            f"{sb_url}/storage/v1/object/public/{bucket}/{LEARNING_OBJECT_PATH}?t={int(time.time())}",
+            timeout=10,
+        )
+        if r.status_code == 200:
+            data = r.json()
+            if isinstance(data, dict):
+                for k in ("bad_domains", "bad_video_authors", "failure_lessons", "winning_lessons"):
+                    if not isinstance(data.get(k), list):
+                        data[k] = []
+                return data
+    except Exception as exc:
+        logger.debug("load_reel_learning fallback: %s", exc)
+    return default
+
+
+def record_reel_learning(
+    outcome: str,
+    slug: str,
+    verdict: Dict[str, Any],
+    qa: Dict[str, Any],
+    beats: List[Dict[str, Any]],
+) -> bool:
+    """Persist bad visual sources & QC lessons to Supabase so stateless GHA workers learn."""
+    sb_url, sb_key, bucket = _sb_cfg()
+    if not sb_url or not sb_key:
+        return False
+    mem = load_reel_learning()
+    bad_doms = list(mem.get("bad_domains") or [])
+    bad_vids = list(mem.get("bad_video_authors") or [])
+    fail_ls = list(mem.get("failure_lessons") or [])
+    win_ls = list(mem.get("winning_lessons") or [])
+
+    if outcome == "READY":
+        summary = str(verdict.get("growth_verdict_summary") or verdict.get("reasoning") or "").strip()[:140]
+        entry = f"[QC_WIN zura={verdict.get('zura_score')}] {slug}: {summary}".strip()
+        if entry and entry not in win_ls:
+            win_ls.append(entry)
+    else:
+        pa = (qa.get("per_beat_audit") or {})
+        mismatched = {int(i) - 1 for i in (pa.get("mismatched_indices") or []) if str(i).isdigit()}
+        for idx in mismatched:
+            if not (0 <= idx < len(beats)):
+                continue
+            b = beats[idx]
+            vtype = str(b.get("visualType") or "")
+            if vtype == "graphic":
+                continue
+            courtesy = str(b.get("courtesy") or "").strip()
+            tok = ""
+            if ":" in courtesy:
+                tok = courtesy.split(":", 1)[1].strip().lower()
+            elif b.get("sourceDomain"):
+                tok = str(b.get("sourceDomain") or "").strip().lower()
+            if not tok or len(tok) < 3:
+                continue
+            if any(safe in tok for safe in SAFE_NEWS_DOMAINS):
+                continue
+            if vtype == "video":
+                if tok not in bad_vids:
+                    bad_vids.append(tok)
+            else:
+                if tok not in bad_doms:
+                    bad_doms.append(tok)
+        fix = str(verdict.get("top_fix_if_rejected") or verdict.get("growth_verdict_summary") or "").strip()[:150]
+        if fix:
+            entry = f"[QC_FAIL] {fix}"
+            if entry not in fail_ls:
+                fail_ls.append(entry)
+
+    mem["bad_domains"] = bad_doms[-60:]
+    mem["bad_video_authors"] = bad_vids[-60:]
+    mem["failure_lessons"] = fail_ls[-8:]
+    mem["winning_lessons"] = win_ls[-8:]
+    mem["updated_at"] = time.time()
+
+    try:
+        r = requests.post(
+            f"{sb_url}/storage/v1/object/{bucket}/{LEARNING_OBJECT_PATH}",
+            headers={
+                "apikey": sb_key,
+                "Authorization": f"Bearer {sb_key}",
+                "Content-Type": "application/json",
+                "x-upsert": "true",
+            },
+            data=json.dumps(mem, ensure_ascii=True, indent=2).encode("utf-8"),
+            timeout=12,
+        )
+        return r.status_code in (200, 201)
+    except Exception as exc:
+        logger.debug("record_reel_learning failed: %s", exc)
+        return False

@@ -12,12 +12,16 @@ export const DataCalloutCard: React.FC<DataCardProps> = ({ stat, label, accent, 
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const pop = spring({ frame, fps, config: { damping: 14, stiffness: 130 } });
-  const scale = interpolate(pop, [0, 1], [0.88, 1]);
+  const drift = interpolate(frame, [0, Math.max(1, fps * 6)], [1.0, 1.045], {
+    extrapolateRight: "clamp",
+  });
+  const bgX = 50 + Math.sin(frame * 0.06) * 8;
+  const scale = interpolate(pop, [0, 1], [0.88, 1]) * drift;
 
   return (
     <AbsoluteFill
       style={{
-        background: "radial-gradient(circle at 50% 38%, #162033 0%, #0B0D12 75%)",
+        background: `radial-gradient(circle at ${bgX}% 38%, #162033 0%, #0B0D12 75%)`,
         justifyContent: "flex-start",
         paddingTop: is4x5 ? 250 : 520,
         paddingLeft: is4x5 ? 64 : 60,
@@ -60,11 +64,15 @@ export const QuoteCard: React.FC<QuoteCardProps> = ({ quote, author, accent, is4
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const pop = spring({ frame, fps, config: { damping: 16, stiffness: 120 } });
+  const drift = interpolate(frame, [0, Math.max(1, fps * 6)], [1.0, 1.045], {
+    extrapolateRight: "clamp",
+  });
+  const bgX = 40 + Math.sin(frame * 0.06) * 8;
 
   return (
     <AbsoluteFill
       style={{
-        background: "radial-gradient(circle at 40% 35%, #1A2234 0%, #0B0D12 78%)",
+        background: `radial-gradient(circle at ${bgX}% 35%, #1A2234 0%, #0B0D12 78%)`,
         justifyContent: "flex-start",
         paddingTop: is4x5 ? 235 : 500,
         paddingLeft: is4x5 ? 64 : 60,
@@ -74,7 +82,7 @@ export const QuoteCard: React.FC<QuoteCardProps> = ({ quote, author, accent, is4
       <div
         style={{
           opacity: pop,
-          transform: `translateY(${interpolate(pop, [0, 1], [24, 0])}px)`,
+          transform: `translateY(${interpolate(pop, [0, 1], [24, 0])}px) scale(${drift})`,
           borderLeft: `10px solid ${accent}`,
           paddingLeft: 32,
           paddingTop: 12,
@@ -88,6 +96,97 @@ export const QuoteCard: React.FC<QuoteCardProps> = ({ quote, author, accent, is4
         <div style={{ color: accent, fontSize: 24, fontWeight: 700, marginTop: 18 }}>
           — {author}
         </div>
+      </div>
+    </AbsoluteFill>
+  );
+};
+
+interface EditorialKeyPointProps {
+  tag: string;
+  headline: string;
+  body: string;
+  accent: string;
+  is4x5: boolean;
+  durationFrames: number;
+}
+
+export const EditorialKeyPointCard: React.FC<EditorialKeyPointProps> = ({
+  tag,
+  headline,
+  body,
+  accent,
+  is4x5,
+  durationFrames,
+}) => {
+  const frame = useCurrentFrame();
+  const { fps } = useVideoConfig();
+  const pop = spring({ frame, fps, config: { damping: 15, stiffness: 125 } });
+  const progress = Math.min(1, Math.max(0, frame / Math.max(1, durationFrames)));
+  const drift = interpolate(progress, [0, 1], [1.0, 1.045]);
+  const bgX = 50 + Math.sin(frame * 0.06) * 8;
+  const pillAlpha = 0.78 + 0.22 * Math.sin(frame * 0.2);
+
+  return (
+    <AbsoluteFill
+      style={{
+        background: `radial-gradient(circle at ${bgX}% 36%, #172136 0%, #0B0D12 78%)`,
+        justifyContent: "flex-start",
+        paddingTop: is4x5 ? 210 : 455,
+        paddingLeft: 56,
+        paddingRight: is4x5 ? 56 : 165,
+      }}
+    >
+      <div
+        style={{
+          opacity: pop,
+          transform: `translateY(${interpolate(pop, [0, 1], [20, 0])}px) scale(${drift})`,
+          background: "rgba(15, 23, 42, 0.92)",
+          border: `1.5px solid rgba(255,255,255,0.14)`,
+          borderLeft: `8px solid ${accent}`,
+          borderRadius: 22,
+          padding: "32px 34px",
+          boxShadow: "0 24px 60px rgba(0,0,0,0.6)",
+        }}
+      >
+        <div
+          style={{
+            display: "inline-block",
+            backgroundColor: accent,
+            color: "#0B0D12",
+            fontSize: 18,
+            fontWeight: 900,
+            letterSpacing: 1.8,
+            padding: "6px 14px",
+            borderRadius: 8,
+            marginBottom: 18,
+            opacity: pillAlpha,
+          }}
+        >
+          {(tag || "KEY FACT").toUpperCase()}
+        </div>
+        <div
+          style={{
+            color: "#FFFFFF",
+            fontSize: is4x5 ? 44 : 50,
+            fontWeight: 900,
+            lineHeight: 1.15,
+            marginBottom: body ? 16 : 0,
+          }}
+        >
+          {headline}
+        </div>
+        {body ? (
+          <div
+            style={{
+              color: "#CBD5E1",
+              fontSize: is4x5 ? 28 : 31,
+              fontWeight: 500,
+              lineHeight: 1.38,
+            }}
+          >
+            {body}
+          </div>
+        ) : null}
       </div>
     </AbsoluteFill>
   );
@@ -138,7 +237,6 @@ export const MapCalloutCard: React.FC<MapCardProps> = ({ lat, lon, label, accent
           {[160, 320, 480, 640].map((x) => (
             <line key={x} x1={x} y1="0" x2={x} y2="400" stroke="rgba(148,163,184,0.10)" strokeWidth="1" />
           ))}
-          {/* Stylized World Continent Silhouettes */}
           <g fill="#1E293B" stroke="#334155" strokeWidth="1.5">
             <path d="M85,75 L185,60 L235,95 L210,145 L165,175 L130,155 L95,120 Z" />
             <path d="M180,195 L235,205 L255,255 L225,335 L190,320 L175,245 Z" />

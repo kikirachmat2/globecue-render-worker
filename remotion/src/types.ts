@@ -1,4 +1,4 @@
-export type VisualType = "photo" | "video";
+export type VisualType = "photo" | "video" | "graphic";
 export type MotionType = "zoom_in" | "zoom_out" | "pan_left" | "pan_right";
 export type MoodType = "breaking_urgent" | "economy_tech" | "science_climate" | "sports_culture" | "tragedy_sensitive";
 export type FormatType = "9x16" | "4x5";
@@ -43,6 +43,10 @@ export interface StoryBeat {
   isGraphic?: boolean;
   isSot?: boolean;
   ttsRate?: string;
+  graphicKind?: "data" | "quote" | "map" | "editorial";
+  graphicHeadline?: string;
+  graphicBody?: string;
+  graphicTag?: string;
 }
 
 export interface ReelStoryboardProps {

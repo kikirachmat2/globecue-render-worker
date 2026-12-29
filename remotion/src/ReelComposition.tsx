@@ -2,9 +2,10 @@ import React from "react";
 import { AbsoluteFill, Audio, Sequence, interpolate, spring, staticFile, useCurrentFrame, useVideoConfig } from "remotion";
 import { TransitionSeries, linearTiming } from "@remotion/transitions";
 import { fade } from "@remotion/transitions/fade";
-import { ReelStoryboardProps, StoryBeat } from "./types";
+import { ReelStoryboardProps, StoryBeat, getRubricColor } from "./types";
 import { PhotoStage } from "./components/PhotoStage";
 import { VideoStage } from "./components/VideoStage";
+import { DataCalloutCard, QuoteCard, EditorialKeyPointCard } from "./components/MotionGraphics";
 import { BroadcastOverlays } from "./components/BroadcastOverlays";
 import { DebateOutro } from "./components/DebateOutro";
 
@@ -18,6 +19,7 @@ export const GlobeCueReelComposition: React.FC<ReelStoryboardProps> = (props) =>
   const { fps, durationInFrames } = useVideoConfig();
   const currentSec = frame / fps;
   const is4x5 = props.format === "4x5";
+  const accent = getRubricColor(props.rubric);
 
   const openerFrames = 0;
   const outroFrames = Math.round(2.5 * fps);
@@ -57,7 +59,32 @@ export const GlobeCueReelComposition: React.FC<ReelStoryboardProps> = (props) =>
             const hasStat = Boolean(beat.overlayStat || beat.overlayQuote);
 
             const stage =
-              beat.visualType === "video" ? (
+              beat.visualType === "graphic" ? (
+                beat.overlayStat ? (
+                  <DataCalloutCard
+                    stat={beat.overlayStat}
+                    label={beat.overlayStatLabel || beat.lowerThirdTitle || beat.graphicBody || ""}
+                    accent={accent}
+                    is4x5={is4x5}
+                  />
+                ) : beat.overlayQuote ? (
+                  <QuoteCard
+                    quote={beat.overlayQuote}
+                    author={beat.overlayQuoteAuthor || beat.lowerThirdSub || "Verified Report"}
+                    accent={accent}
+                    is4x5={is4x5}
+                  />
+                ) : (
+                  <EditorialKeyPointCard
+                    tag={beat.graphicTag || props.rubric || "KEY FACT"}
+                    headline={beat.graphicHeadline || beat.lowerThirdTitle || props.headline}
+                    body={beat.graphicBody || beat.lowerThirdSub || ""}
+                    accent={accent}
+                    is4x5={is4x5}
+                    durationFrames={seqDur}
+                  />
+                )
+              ) : beat.visualType === "video" ? (
                 <VideoStage
                   src={beat.mediaUrl}
                   durationFrames={seqDur}

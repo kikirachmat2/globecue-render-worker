@@ -22,14 +22,14 @@ on:
       attempts:
         description: "Max render attempts per vault_fill run (1-2)"
         required: false
-        default: "1"
+        default: "2"
       publish:
         description: "Backward-compat input (worker only deposits to vault)"
         required: false
         type: boolean
         default: false
   schedule:
-    - cron: "0 2,14 * * *"
+    - cron: "0 2,8,14 * * *"
 
 concurrency:
   group: globecue-render-worker
@@ -148,17 +148,18 @@ jobs:
           REEL_MAX_PHOTO_BEATS: "12"
           REEL_PRE_HEAL_ROUNDS: "0"
           REEL_PRE_VISION: "0"
+          REEL_BATCH_PRE_VISION: "1"
           REEL_ZURA_FLOOR: "74"
           REEL_REMOTION_CONCURRENCY: "2"
-          REEL_VAULT_BUDGET_MIN: "15"
-          REEL_PIPELINE_DEADLINE_SEC: "900"
+          REEL_VAULT_BUDGET_MIN: "19"
+          REEL_PIPELINE_DEADLINE_SEC: "720"
           REEL_VAULT_TG_NOTIFY: "0"
           GITHUB_RUN_ID: ${{ github.run_id }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           MODE: ${{ github.event.inputs.mode || 'vault_fill' }}
           ARTICLE_SLUG: ${{ github.event.inputs.article_slug || '' }}
           TARGET_STOCK: ${{ github.event.inputs.target_stock || '3' }}
-          ATTEMPTS: ${{ github.event.inputs.attempts || '1' }}
+          ATTEMPTS: ${{ github.event.inputs.attempts || '2' }}
         run: |
           if [ "$MODE" = "single_slug" ] && [ -n "$ARTICLE_SLUG" ]; then
             python3 -u engine/reel_studio_v4.py --slug "$ARTICLE_SLUG" --engine auto --out-dir /tmp/reel_out

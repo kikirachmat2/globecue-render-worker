@@ -22,7 +22,9 @@ import io
 import json
 import logging
 import os
+import random
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -82,7 +84,12 @@ BLOCKED_STOCK_DOMAINS = (
     "rawpixel.com", "pxfuel.com", "wallpaperflare.com", "peakpx.com",
     "lexica.art", "prompthero.com", "nightcafe.studio",
     "promeai.pro", "promeai.com", "promeai",
+    "edurev.in", "slideshare.net", "scribd.com", "geeksforgeeks.org", "byjus.com",
+    "toppr.com", "quizlet.com", "brainly.in", "chegg.com", "studocu.com",
 )
+BLOCKED_VIDEO_AUTHORS = ("jukin", "failarmy", "viralhog", "rumble viral", "storyful viral")
+_LEARNED_BAD_DOMAINS: set = set()
+_LEARNED_BAD_VIDEO_AUTHORS: set = set()
 
 CDN_JUNK_TOKENS = {
     "chitra", "api", "fsly", "fastly", "akamai", "akamaized", "cloudfront",
@@ -1948,7 +1955,7 @@ def _domain_to_credit(url: str, explicit_source: str = "", fallback: str = "News
 
 
 def _download_valid_photo(url: str, seen_hashes: set) -> Optional[bytes]:
-    if not url or any(b in url.lower() for b in BLOCKED_STOCK_DOMAINS):
+    if not url or any(b in url.lower() for b in BLOCKED_STOCK_DOMAINS) or any(b in url.lower() for b in _LEARNED_BAD_DOMAINS):
         return None
     try:
         r = requests.get(url, timeout=4, headers={"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)"})
@@ -2917,7 +2924,7 @@ def source_and_verify_media_v4(
     # Rescue any remaining cover.jpg fallback beats using non-adjacent verified sibling visuals
     used_rescue_urls = set()
     for i, b in enumerate(beats):
-        if "cover.jpg" not in str(b.get("mediaUrl") or ""): 
+        if b.get("visualType") == "graphic" or "cover.jpg" not in str(b.get("mediaUrl") or ""): 
             continue
         adj_urls = {
             str(beats[k].get("mediaUrl") or "")
@@ -2953,15 +2960,17 @@ def source_and_verify_media_v4(
             used_rescue_urls.add(str(donor.get("mediaUrl") or ""))
             logger.info("COVER_FALLBACK_RESCUED: beat=%d <- donor=%d", i + 1, dj + 1)
 
-    _cov_fb = sum(1 for b in beats if "cover.jpg" in str(b.get("mediaUrl")))
+    _gfx_b = sum(1 for b in beats if b.get("visualType") == "graphic")
+    _cov_fb = sum(1 for b in beats if b.get("visualType") != "graphic" and "cover.jpg" in str(b.get("mediaUrl")))
     _px_vid = sum(1 for b in beats if b.get("visualType") == "video" and "pixabay" in str(b.get("courtesy") or "").lower())
-    _px_pho = sum(1 for b in beats if b.get("visualType") != "video" and "pixabay" in str(b.get("courtesy") or "").lower())
+    _px_pho = sum(1 for b in beats if b.get("visualType") == "photo" and "pixabay" in str(b.get("courtesy") or "").lower())
     _px_b = _px_vid + _px_pho
     _vid_tot = sum(1 for b in beats if b.get("visualType") == "video")
     stats = {
         "video_beats": _vid_tot,
         "real_video_beats": max(0, _vid_tot - _px_vid),
         "photo_beats": sum(1 for b in beats if b.get("visualType") == "photo" and "cover.jpg" not in str(b.get("mediaUrl"))),
+        "graphic_beats": _gfx_b,
         "cover_fallback_beats": _cov_fb,
         "pixabay_beats": _px_b,
         "pixabay_video_beats": _px_vid,
@@ -3266,6 +3275,7 @@ def audit_per_beat_and_audio(
         f"{json.dumps(beat_table, ensure_ascii=False)}\n"
         "Flag ANY beat with: (a) sliced/cropped face, head, or main subject, (b) visual does not match spoken line/targetObject or is unrelated stock-slop, "
         "(c) ugly CDN courtesy or mojibake, or (d) subtitle overlap.\n"
+        "Native GlobeCue broadcast Data/Quote/Editorial graphic cards (marked 'Graphic: GlobeCue') are intentional Vox/Bloomberg-style visuals — do NOT mark them as mismatched_indices or cropped_indices as long as text is legible and matches the narration.\n"
         'Return ONLY JSON: {"beat_scores": [<1..10 integer per beat>], "failing_indices": [<1-based indices < 8>], "cropped_indices": [<1-based>], "mismatched_indices": [<1-based>], "beat_issues": {"1": "short"}, "avg_beat_score": <float>, "min_beat_score": <float>, "summary": "..."}'
     )
     def _shrink_grid_b64(gp: Path) -> str:
@@ -3492,6 +3502,7 @@ def zura_supreme_verdict_v4(dossier: Dict[str, Any], grid1: Path, grid2: Path, c
         "7. viral_watchtime_and_share_pull (0-10): Replay/comment/share impulse for cold audiences.\n"
         "8. follower_conversion_pull (0-15): Sharp authority/takeaway + debate closing that makes viewers follow @globecue.\n"
         "ANTI-SLOP & IG 2026 CHECK: Penalize em-dashes, 'Not just X, it's Y', 'The result?', 'Why does this matter?', mic-drop closers; reward 3s scroll-stop hook + 1 DM-shareable insight.\n"
+        "Native GlobeCue broadcast Data/Quote/Editorial graphic cards (marked 'Graphic: GlobeCue') are intentional Vox/Bloomberg-style visuals — do NOT mark them as mismatched_indices or cropped_indices as long as text is legible and matches the narration.\n"
         "Set will_attract_viewers_and_followers=true ONLY if hook>=10, follow>=10, footage>=10, zura_score>=74, and hard_ok/media gates justify real organic reach.\n"
         'Return ONLY JSON: {"verdict": "APPROVE_PUBLISH | REJECT_TO_COVER_ONLY", "zura_score": <0..100>, "will_attract_viewers_and_followers": true, "dimensions": {"scroll_stop_hook": <0..15>, "script_retention_and_pacing": <0..15>, "footage_authenticity_and_relevance": <0..15>, "visual_frame_and_composition": <0..10>, "motion_and_effects_craft": <0..10>, "subtitle_and_typography": <0..10>, "viral_watchtime_and_share_pull": <0..10>, "follower_conversion_pull": <0..15>}, "growth_verdict_summary": "...", "hook_audit": "...", "subtitle_audit": "...", "footage_audit": "...", "effects_audit": "...", "top_fix_if_rejected": "...", "reasoning": "...", "lessons_for_memory": ["..."]}'
     )
@@ -3833,12 +3844,150 @@ def pre_render_visual_audit_and_heal(
 _SESSION_TRIED_SLUGS: set = set()
 
 
+def _convert_beat_to_graphic(beat: Dict[str, Any], art: Dict[str, Any]) -> None:
+    spoken = _clean_text(beat.get("spokenText") or "")
+    title = _clean_text(beat.get("lowerThirdTitle") or "")
+    if not title or len(title) < 4:
+        words = [w for w in spoken.split() if w]
+        title = " ".join(words[:6]).rstrip(".,;:")
+    beat["visualType"] = "graphic"
+    beat["isGraphic"] = True
+    beat["courtesy"] = "Graphic: GlobeCue"
+    beat["mediaUrl"] = ""
+    beat["backdropUrl"] = ""
+    beat["preRenderScore"] = 9.0
+    beat["graphicTag"] = str(art.get("rubric") or f"ACT {beat.get('act', 2)}").upper()[:24]
+    beat["graphicHeadline"] = title[:64]
+    beat["graphicBody"] = spoken[:115]
+
+
+def _build_pre_render_contact_sheet(beats: List[Dict[str, Any]], out_jpg: Path) -> bool:
+    if not beats:
+        return False
+    cols, tw, th = 4, 256, 180
+    rows = (len(beats) + cols - 1) // cols
+    canvas = Image.new("RGB", (cols * tw, max(1, rows) * th), (11, 13, 18))
+    draw = ImageDraw.Draw(canvas)
+    for idx, b in enumerate(beats):
+        r_i, c_i = divmod(idx, cols)
+        x0, y0 = c_i * tw, r_i * th
+        tile: Optional[Image.Image] = None
+        if b.get("visualType") == "graphic":
+            tile = Image.new("RGB", (tw, th), (22, 32, 51))
+        else:
+            rel = str(b.get("mediaUrl") or "").strip()
+            p = REMOTION_DIR / "public" / rel if rel else None
+            if p and p.exists():
+                try:
+                    if b.get("visualType") == "video":
+                        cap = cv2.VideoCapture(str(p))
+                        n_f = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+                        if n_f > 2:
+                            cap.set(cv2.CAP_PROP_POS_FRAMES, n_f // 2)
+                        ok, frm = cap.read()
+                        cap.release()
+                        if ok and frm is not None:
+                            tile = Image.fromarray(cv2.cvtColor(frm, cv2.COLOR_BGR2RGB))
+                    else:
+                        tile = Image.open(p).convert("RGB")
+                except Exception:
+                    tile = None
+        if tile is None:
+            tile = Image.new("RGB", (tw, th), (30, 41, 59))
+        tile = ImageOps.fit(tile, (tw, th), method=Image.Resampling.BILINEAR)
+        canvas.paste(tile, (x0, y0))
+        draw.rectangle([x0 + 4, y0 + 4, x0 + 44, y0 + 28], fill=(0, 0, 0))
+        draw.text((x0 + 10, y0 + 8), f"#{idx + 1}", fill=(250, 204, 21))
+    out_jpg.parent.mkdir(parents=True, exist_ok=True)
+    canvas.save(out_jpg, format="JPEG", quality=82)
+    return out_jpg.exists()
+
+
+def _pre_render_batch_visual_gate(
+    art: Dict[str, Any],
+    beats: List[Dict[str, Any]],
+    job_id: str,
+    mood: str,
+    seen_hashes: set,
+    seen_vids: set,
+    out_dir: Path,
+) -> Tuple[List[Dict[str, Any]], Dict[str, int]]:
+    if os.getenv("REEL_BATCH_PRE_VISION", "1") != "1" or not beats:
+        return beats, {}
+    sheet = out_dir / "pre_render_sheet.jpg"
+    if not _build_pre_render_contact_sheet(beats, sheet):
+        return beats, {}
+    b64 = _encode_vision_jpeg_b64(sheet, max_dim=1024, quality=80)
+    if not b64:
+        return beats, {}
+    beat_lines = "\n".join(
+        f"#{i + 1} ({b.get('visualType')}): {_clean_text(b.get('spokenText'))[:100]}"
+        for i, b in enumerate(beats)
+    )
+    prompt = (
+        f"Headline: {_clean_text(art.get('headline'))}\n"
+        "Inspect this numbered contact sheet (#1..#N) BEFORE rendering.\n"
+        "Flag ONLY beats that are clearly off-topic, textbook/exam slides, watermarked, or mismatched to their narration:\n"
+        f"{beat_lines}\n"
+        'Return ONLY JSON: {"bad_beats": [{"beat": <1-based int>, "reason": "<short>", "better_query": "<concrete photo/video query>", "use_graphic": <bool>}]}'
+    )
+    vres = (
+        _call_gemini_json(prompt, inline_parts=[{"inline_data": {"mime_type": "image/jpeg", "data": b64}}])
+        or _call_groq_vision_json(prompt, [b64])
+        or _call_openrouter_vision_json(prompt, [b64])
+        or {}
+    )
+    bad_list = vres.get("bad_beats") or []
+    if not isinstance(bad_list, list) or not bad_list:
+        return beats, {}
+    gfx_cnt = sum(1 for b in beats if b.get("visualType") == "graphic")
+    vid_cnt = sum(1 for b in beats if b.get("visualType") == "video")
+    min_vb = int(os.getenv("REEL_MIN_VIDEO_BEATS", "2"))
+    re_src: List[int] = []
+    for item in bad_list[:6]:
+        if not isinstance(item, dict):
+            continue
+        idx = int(item.get("beat") or 0) - 1
+        if not (0 <= idx < len(beats)) or beats[idx].get("isSot"):
+            continue
+        use_gfx = bool(item.get("use_graphic"))
+        can_gfx = idx > 0 and gfx_cnt < 4 and (beats[idx].get("visualType") != "video" or vid_cnt > min_vb)
+        if use_gfx and can_gfx:
+            if beats[idx].get("visualType") == "video":
+                vid_cnt -= 1
+            _convert_beat_to_graphic(beats[idx], art)
+            gfx_cnt += 1
+            logger.info("PRE_RENDER_GRAPHIC: beat=%d reason=%s", idx + 1, str(item.get("reason") or "")[:60])
+        else:
+            bq = str(item.get("better_query") or "").strip()
+            if bq:
+                beats[idx]["visualQuery"] = bq
+            re_src.append(idx)
+    if re_src:
+        logger.info("PRE_RENDER_BATCH_REPAIR: re-sourcing beats %s", [i + 1 for i in re_src])
+        beats, stats, _ = source_and_verify_media_v4(
+            art, beats, job_id, mood, only_indices=re_src, seen_hashes=seen_hashes, seen_vids=seen_vids, skip_story_pool=True
+        )
+        return beats, stats
+    return beats, {}
+
+
 def run_v4_pipeline(slug: Optional[str], out_dir: Path, publish: bool = False, force: bool = False, defer: bool = False, prev_feedback: str = "") -> Optional[Dict[str, Any]]:
     out_dir.mkdir(parents=True, exist_ok=True)
     _STORY_PHOTO_POOL.clear()
+    try:
+        from reel_vault import load_reel_learning
+        _mem = load_reel_learning()
+        _LEARNED_BAD_DOMAINS.update(str(x).lower() for x in (_mem.get("bad_domains") or []) if x)
+        _LEARNED_BAD_VIDEO_AUTHORS.update(str(x).lower() for x in (_mem.get("bad_video_authors") or []) if x)
+    except Exception:
+        _mem = {}
     art = select_best_daily_story(slug or None, publish=publish, force=force)
     if art is None:
         return None
+    if _mem:
+        _extra_ls = list(_mem.get("failure_lessons") or [])[-3:] + list(_mem.get("winning_lessons") or [])[-2:]
+        art["recent_lessons"] = (list(art.get("recent_lessons") or []) + _extra_ls)[:6]
     _SESSION_TRIED_SLUGS.add(str(art["slug"]))
     job_id = f"v4_{int(time.time())}"
     sb = create_and_audit_storyboard_v4(art, prev_feedback=prev_feedback)
@@ -3857,6 +4006,9 @@ def run_v4_pipeline(slug: Optional[str], out_dir: Path, publish: bool = False, f
     sb["narration_script"] = " ".join(b.get("spokenText", "") for b in sb["beats"] if not b.get("isSot")).strip()
 
     beats, media_stats, cover_fp = source_and_verify_media_v4(art, sb["beats"], job_id, sb["mood"], seen_hashes=seen_hashes, seen_vids=seen_vids)
+    beats, _pre_stats = _pre_render_batch_visual_gate(art, beats, job_id, sb["mood"], seen_hashes, seen_vids, out_dir)
+    if _pre_stats:
+        media_stats = _pre_stats
 
     master_aac = REMOTION_DIR / "public" / "job_assets" / job_id / "master.m4a"
     master_audio_v4(vo_mp3, sb["mood"], total_dur, beats, master_aac, sot_mix=sot_mix)
@@ -3921,7 +4073,7 @@ def run_v4_pipeline(slug: Optional[str], out_dir: Path, publish: bool = False, f
 
     _h_short = " ".join(art["headline"].split()[:5])
     _deadline_s = float(os.getenv("REEL_PIPELINE_DEADLINE_SEC", "900"))
-    for post_rnd in range(1, 2):
+    for post_rnd in range(1, 3):
         pa_post = qa.get("per_beat_audit") or {}
         _bs_post = [float(x) for x in (pa_post.get("beat_scores") or []) if str(x).replace(".", "", 1).isdigit()]
         _cm_post = (
@@ -3935,11 +4087,22 @@ def run_v4_pipeline(slug: Optional[str], out_dir: Path, publish: bool = False, f
             key=lambda i: (_bs_post[i] if i < len(_bs_post) else 10.0),
         )
         post_bad = (_pri + _rest)[:6]
-        if not post_bad or (time.time() - t_pipe_start) >= (_deadline_s * 0.55):
+        if not post_bad or (time.time() - t_pipe_start) >= (_deadline_s * 0.72):
             break
         logger.info("POST_RENDER_REVISION_R%d: healing %d failing beats %s", post_rnd, len(post_bad), [i + 1 for i in post_bad])
         _min_vb_keep = max(2, int(os.getenv("REEL_MIN_VIDEO_BEATS", "2")))
+        _gfx_cur = sum(1 for bx in beats if bx.get("visualType") == "graphic")
+        _vid_cur = sum(1 for bx in beats if bx.get("visualType") == "video")
+        re_src_post: List[int] = []
         for i in post_bad:
+            if post_rnd == 2 and i in _cm_post and i > 0 and _gfx_cur < 5 and (beats[i].get("visualType") != "video" or _vid_cur > _min_vb_keep):
+                if beats[i].get("visualType") == "video":
+                    _vid_cur -= 1
+                _convert_beat_to_graphic(beats[i], art)
+                _gfx_cur += 1
+                logger.info("POST_RENDER_GRAPHIC_RESCUE: beat=%d", i + 1)
+                continue
+            re_src_post.append(i)
             vid_cnt = sum(1 for bx in beats if bx.get("visualType") == "video")
             tobj = str(beats[i].get("targetObject") or "").strip()
             broll_q = str(beats[i].get("brollQuery") or "").strip()
@@ -3957,9 +4120,10 @@ def run_v4_pipeline(slug: Optional[str], out_dir: Path, publish: bool = False, f
                         beats[i]["mediaRole"] = "real_news_photo"
                 elif tobj:
                     beats[i]["visualQuery"] = f"{tobj} photography".strip()
-        beats, media_stats, _ = source_and_verify_media_v4(
-            art, beats, job_id, sb["mood"], only_indices=post_bad, seen_hashes=seen_hashes, seen_vids=seen_vids, skip_story_pool=True
-        )
+        if re_src_post:
+            beats, media_stats, _ = source_and_verify_media_v4(
+                art, beats, job_id, sb["mood"], only_indices=re_src_post, seen_hashes=seen_hashes, seen_vids=seen_vids, skip_story_pool=True
+            )
         base_props["beats"] = beats
         _render_reel_once()
         extract_two_page_audit_grids(mp4_out, beats, grid1_out, grid2_out)
@@ -4319,7 +4483,7 @@ def run_vault_fill(out_dir: Path, target_stock: int = 3, max_attempts: int = 1, 
     except OSError:
         logger.warning("VAULT_FILL_LOCKED: another instance running; exiting.")
         return {"status": "LOCKED"}
-    from reel_vault import deposit_reel_to_vault, get_pending_revisions, load_reel_vault, record_triage_outcome, vault_summary
+    from reel_vault import deposit_reel_to_vault, get_pending_revisions, load_reel_vault, record_reel_learning, record_triage_outcome, vault_summary
 
     vault = load_reel_vault(target_stock=target_stock)
     vs = vault_summary(vault)
@@ -4396,6 +4560,7 @@ def run_vault_fill(out_dir: Path, target_stock: int = 3, max_attempts: int = 1, 
             if t_st == "READY":
                 t_st = "NEEDS_REVISION"
             record_triage_outcome(a.get("art") or {}, v_a, a.get("qa") or {}, a.get("media_stats") or {}, t_st, target_stock=target_stock)
+            record_reel_learning("REJECTED", str((a.get("art") or {}).get("slug") or ""), v_a, a.get("qa") or {}, (a.get("sb") or {}).get("beats") or [])
             for fp_key in ("mp4", "cover"):
                 fp_val = a.get(fp_key)
                 if fp_val:
@@ -4417,6 +4582,7 @@ def run_vault_fill(out_dir: Path, target_stock: int = 3, max_attempts: int = 1, 
         grid1_path=Path(str(chosen.get("grid1") or "")) if chosen.get("grid1") else None,
         target_stock=target_stock,
     )
+    record_reel_learning("READY", str(chosen["art"].get("slug") or ""), chosen["verdict"], chosen["qa"], (chosen["sb"].get("beats") or []))
     vs_after = dep.get("vault_summary") or {}
     msg = (
         f"[GlobeCue Reel Vault] +{1 if dep.get('deposited') else 0} Stock ({tier}, Zura {chosen['verdict'].get('zura_score')}/100)\n"
