@@ -82,11 +82,38 @@ def load_reel_vault(target_stock: int = 3) -> Dict[str, Any]:
     return empty_vault(target_stock)
 
 
+def _merge_vault_state(remote: Dict[str, Any], local: Dict[str, Any]) -> Dict[str, Any]:
+    """Union-merge published registries & ready items to prevent concurrent GHA/SG2 clobbering."""
+    merged = dict(local)
+    pub_slugs = list(dict.fromkeys([str(x) for x in (remote.get("published_slugs") or [])] + [str(x) for x in (local.get("published_slugs") or [])]))
+    pub_hashes = list(dict.fromkeys([str(x) for x in (remote.get("published_hashes") or [])] + [str(x) for x in (local.get("published_hashes") or [])]))
+    pub_media = list(dict.fromkeys([str(x) for x in (remote.get("published_media_sha256") or [])] + [str(x) for x in (local.get("published_media_sha256") or [])]))
+    pub_slug_set = {s.lower() for s in pub_slugs}
+    items_by_slug: Dict[str, Dict[str, Any]] = {}
+    for src_items in (remote.get("items") or [], local.get("items") or []):
+        for it in src_items:
+            if not isinstance(it, dict):
+                continue
+            sl = str(it.get("slug") or "").strip().lower()
+            if not sl:
+                continue
+            if sl in pub_slug_set and str(it.get("status") or "").upper() != "PUBLISHED":
+                continue
+            items_by_slug[sl] = it
+    merged["published_slugs"] = pub_slugs
+    merged["published_hashes"] = pub_hashes
+    merged["published_media_sha256"] = pub_media
+    merged["items"] = list(items_by_slug.values())
+    merged["updated_at"] = max(float(remote.get("updated_at") or 0.0), float(local.get("updated_at") or 0.0), time.time())
+    return merged
+
+
 def save_reel_vault(vault: Dict[str, Any]) -> bool:
     sb_url, sb_key, bucket = _sb_cfg()
     if not sb_url or not sb_key:
         return False
-    vault["updated_at"] = time.time()
+    remote = load_reel_vault(target_stock=int(vault.get("target_stock") or 3))
+    merged = _merge_vault_state(remote, vault)
     try:
         r = requests.post(
             f"{sb_url}/storage/v1/object/{bucket}/{VAULT_OBJECT_PATH}",
@@ -96,7 +123,7 @@ def save_reel_vault(vault: Dict[str, Any]) -> bool:
                 "Content-Type": "application/json",
                 "x-upsert": "true",
             },
-            data=json.dumps(vault, ensure_ascii=True, indent=2).encode("utf-8"),
+            data=json.dumps(merged, ensure_ascii=True, indent=2).encode("utf-8"),
             timeout=15,
         )
         return r.status_code in (200, 201)

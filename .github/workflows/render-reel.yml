@@ -38,7 +38,7 @@ concurrency:
 jobs:
   render-reel:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 22
     steps:
       - uses: actions/checkout@v4
 
@@ -67,6 +67,14 @@ jobs:
         with:
           path: ~/.cache/kokoro
           key: kokoro-onnx-v1.0-models
+
+      - name: Cache Remotion Headless Browser
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/remotion
+            remotion/node_modules/.remotion
+          key: remotion-browser-${{ hashFiles('remotion/package-lock.json') }}
 
       - name: Install System Packages & Fonts
         run: |
@@ -126,13 +134,14 @@ jobs:
           REEL_LOW_RAM_720P: "0"
           REEL_FFMPEG_PRESET: "veryfast"
           REEL_SKIP_YOUTUBE: "1"
-          REEL_MAX_VIDEO_BEATS: "10"
+          REEL_MAX_VIDEO_BEATS: "6"
           REEL_MIN_VIDEO_BEATS: "4"
           REEL_MIN_REAL_VIDEO_BEATS: "2"
           REEL_MAX_PIXABAY_BEATS: "2"
           REEL_MAX_PHOTO_BEATS: "9"
           REEL_PRE_HEAL_ROUNDS: "1"
-          REEL_VAULT_BUDGET_MIN: "20"
+          REEL_VAULT_BUDGET_MIN: "15"
+          REEL_PIPELINE_DEADLINE_SEC: "900"
           REEL_VAULT_TG_NOTIFY: "0"
           GITHUB_RUN_ID: ${{ github.run_id }}
           GITHUB_REPOSITORY: ${{ github.repository }}
@@ -142,7 +151,7 @@ jobs:
           ATTEMPTS: ${{ github.event.inputs.attempts || '1' }}
         run: |
           if [ "$MODE" = "single_slug" ] && [ -n "$ARTICLE_SLUG" ]; then
-            python3 -u engine/reel_studio_v4.py --slug "$ARTICLE_SLUG" --engine remotion --out-dir /tmp/reel_out
+            python3 -u engine/reel_studio_v4.py --slug "$ARTICLE_SLUG" --engine auto --out-dir /tmp/reel_out
           else
-            python3 -u engine/reel_studio_v4.py --vault-fill --engine remotion --target-stock "${TARGET_STOCK:-3}" --attempts "${ATTEMPTS:-1}" --out-dir /tmp/reel_out
+            python3 -u engine/reel_studio_v4.py --vault-fill --engine auto --target-stock "${TARGET_STOCK:-3}" --attempts "${ATTEMPTS:-1}" --out-dir /tmp/reel_out
           fi

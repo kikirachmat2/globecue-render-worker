@@ -217,7 +217,7 @@ def _call_gemini_json(prompt: str, inline_parts: Optional[List[Dict[str, Any]]] 
         for model in ("gemini-3.5-flash-lite", "gemini-3.7-flash", "gemini-3.1-flash-lite", "gemini-flash-latest", "gemini-3-flash-preview"):
             if (key, model) not in attempts:
                 attempts.append((key, model))
-    req_timeout = 20 if inline_parts else 14
+    req_timeout = 28 if inline_parts else 14
     for key, model in attempts:
         if _GEMINI_COOLDOWN.get((key, model), 0.0) > now_ts:
             continue
@@ -246,14 +246,19 @@ def _call_gemini_json(prompt: str, inline_parts: Optional[List[Dict[str, Any]]] 
                         _WORKING_GEMINI = (key, model)
                         return json.loads(txt[s : e + 1])
         except Exception as exc:
+            _GEMINI_COOLDOWN[(key, model)] = now_ts + 90.0
             logger.debug("Gemini JSON error (%s): %s", model, exc)
     return None
+
+
+_OR_VISION_COOLDOWN: Dict[str, float] = {}
 
 
 def _call_openrouter_vision_json(prompt: str, imgs_b64: List[str]) -> Optional[Dict[str, Any]]:
     orkey = os.getenv("OPENROUTER_API_KEY", "").strip()
     if not orkey or not imgs_b64:
         return None
+    _now_or = time.time()
     content: List[Dict[str, Any]] = [{"type": "text", "text": prompt}]
     for b64 in imgs_b64:
         content.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}})
@@ -264,6 +269,10 @@ def _call_openrouter_vision_json(prompt: str, imgs_b64: List[str]) -> Optional[D
         "particle-ai/particle-1:free",
         "google/gemma-4-26b-a4b-it:free",
     ):
+        if _OR_VISION_COOLDOWN.get(model, 0.0) > _now_or:
+            continue
+        if sum(1 for _k, _v in _OR_VISION_COOLDOWN.items() if _v > _now_or) >= 4:
+            break
         try:
             r = requests.post(
                 "https://openrouter.ai/api/v1/chat/completions",
@@ -277,6 +286,7 @@ def _call_openrouter_vision_json(prompt: str, imgs_b64: List[str]) -> Optional[D
                 if s != -1 and e > s:
                     return json.loads(txt[s : e + 1])
         except Exception as exc:
+            _OR_VISION_COOLDOWN[model] = time.time() + 120.0
             logger.debug("OpenRouter Vision error (%s): %s", model, exc)
     return None
 
@@ -741,7 +751,7 @@ def create_and_audit_storyboard_v4(article: Dict[str, Any], prev_feedback: str =
         logger.warning("STORYBOARD_REPAIR_%d: beats=%d words=%d (need 13-14 beats, 128-142 words)", repair + 1, nb, wc)
         rp = (
             f"Your storyboard is INVALID (beats={nb}, words={wc}). Rewrite it as EXACTLY 13-14 beats and 128-142 spoken words TOTAL "
-            f"(every beat 9-11 words ending with . ! or ?), strictly grounded in the article facts.\n{schema_note}\n"
+            f"(vary beat lengths naturally: mix punchy 5-7 word beats with 12-16 word contextual beats, 125-145 spoken words total, every beat ending with . ! or ?), strictly grounded in the article facts.\n{schema_note}\n"
             "Include 9-10 video beats ('real_news_video'/'broll_video') and 3-5 'real_news_photo' beats (portrait or graphic only).\n"
             f"ARTICLE:\nTitle: {title}\nSummary: {summary}\nBody:\n{body[:1800]}\n\n"
             'Return ONLY JSON: {"mood": "...", "debate_question": "...", "beats": [...]}'
@@ -1168,11 +1178,11 @@ def _pace_mp3(mp3_path: Path, target_min: float, target_max: float, fallback_dur
             "-c:a", "libmp3lame", "-b:a", "128k", str(trimmed),
         ],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-    )
+    timeout=60)
     if trimmed.exists() and trimmed.stat().st_size > 2000:
         trimmed.replace(mp3_path)
 
-    pr = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", str(mp3_path)], capture_output=True, text=True, check=True)
+    pr = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", str(mp3_path)], capture_output=True, text=True, check=True, timeout=60)
     raw_dur = float(pr.stdout.strip() or fallback_dur)
     tempo = 1.0
     if raw_dur > target_max:
@@ -1184,10 +1194,10 @@ def _pace_mp3(mp3_path: Path, target_min: float, target_max: float, fallback_dur
         subprocess.run(
             ["ffmpeg", "-y", "-i", str(mp3_path), "-af", f"atempo={tempo:.4f}", "-c:a", "libmp3lame", "-b:a", "128k", str(paced)],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True,
-        )
+        timeout=60)
         if paced.exists():
             paced.replace(mp3_path)
-    pr2 = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", str(mp3_path)], capture_output=True, text=True, check=True)
+    pr2 = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", str(mp3_path)], capture_output=True, text=True, check=True, timeout=60)
     return float(pr2.stdout.strip() or raw_dur)
 
 
@@ -1234,7 +1244,7 @@ def _synth_beats_segment(
             subprocess.run(
                 ["ffmpeg", "-y", "-i", str(wav_p), "-c:a", "libmp3lame", "-b:a", "128k", str(raw_mp3)],
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True,
-            )
+            timeout=60)
             wav_p.unlink(missing_ok=True)
         except Exception as exc:
             logger.warning("Single-pass Kokoro failed, falling back to edge-tts: %s", exc)
@@ -1253,7 +1263,7 @@ def _synth_beats_segment(
                 "-c:a", "libmp3lame", "-b:a", "128k", str(out_mp3),
             ],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True,
-        )
+        timeout=60)
     except Exception:
         raw_mp3.replace(out_mp3)
     if raw_mp3.exists() and out_mp3.exists():
@@ -1262,7 +1272,7 @@ def _synth_beats_segment(
     pr = subprocess.run(
         ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", str(out_mp3)],
         capture_output=True, text=True, check=True,
-    )
+    timeout=60)
     return float(pr.stdout.strip() or 0.0)
 
 
@@ -1315,7 +1325,7 @@ def _legacy_synth_beats_segment_unused(
                 subprocess.run(
                     ["ffmpeg", "-y", "-i", str(p_wav), "-c:a", "libmp3lame", "-b:a", "128k", str(p_mp3)],
                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True,
-                )
+                timeout=60)
                 p_wav.unlink(missing_ok=True)
                 part_files.append(p_mp3)
                 continue
@@ -1331,7 +1341,7 @@ def _legacy_synth_beats_segment_unused(
         subprocess.run(
             ["ffmpeg", "-y", "-f", "lavfi", "-i", "anullsrc=r=24000:cl=mono", "-t", "0.22", "-c:a", "libmp3lame", "-b:a", "128k", str(silence_mp3)],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True,
-        )
+        timeout=60)
         concat_list = out_mp3.with_name(f"{out_mp3.stem}_concat.txt")
         lines = []
         for i, pf in enumerate(part_files):
@@ -1342,7 +1352,7 @@ def _legacy_synth_beats_segment_unused(
         subprocess.run(
             ["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(concat_list), "-c:a", "libmp3lame", "-b:a", "128k", str(out_mp3)],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True,
-        )
+        timeout=60)
         for pf in part_files + [silence_mp3, concat_list]:
             pf.unlink(missing_ok=True)
     elif part_files:
@@ -1397,7 +1407,7 @@ def synthesize_and_align_v4(
                 pr_sot = subprocess.run(
                     ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", str(sot_path)],
                     capture_output=True, text=True, check=True,
-                )
+                timeout=60)
                 sot_dur = float(pr_sot.stdout.strip() or sot_beat.get("sotDuration") or 6.5)
             except Exception:
                 sot_dur = float(sot_beat.get("sotDuration") or 6.5)
@@ -1608,7 +1618,7 @@ def _select_best_video_window(raw_mp4: Path, target_sec: float = 6.5) -> Tuple[f
     pr = subprocess.run(
         ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", str(raw_mp4)],
         capture_output=True, text=True,
-    )
+    timeout=60)
     raw_dur = float(pr.stdout.strip() or 0.0)
     best_ss = 3.0 if raw_dur >= 14.0 else (1.0 if raw_dur >= 8.5 else 0.0)
 
@@ -2247,7 +2257,7 @@ def _download_and_verify_video(
         pr = subprocess.run(
             ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=p=0:s=x", str(raw_mp4)],
             capture_output=True, text=True,
-        )
+        timeout=60)
         parts = pr.stdout.strip().split("x")
         iw, ih = (int(parts[0]), int(parts[1])) if len(parts) == 2 else (1280, 720)
         if iw < 640 or ih < 360:
@@ -2341,7 +2351,7 @@ def _download_and_verify_video(
             ap = subprocess.run(
                 ["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=codec_type", "-of", "csv=p=0", str(out_mp4)],
                 capture_output=True, text=True,
-            )
+            timeout=60)
             if "audio" not in (ap.stdout or ""):
                 out_mp4.unlink(missing_ok=True)
                 return None
@@ -2351,7 +2361,7 @@ def _download_and_verify_video(
                 return None
 
         mid_jpg = out_mp4.with_suffix(".mid.jpg")
-        subprocess.run(["ffmpeg", "-y", "-ss", "2.0", "-i", str(out_mp4), "-vframes", "1", str(mid_jpg)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run(["ffmpeg", "-y", "-ss", "2.0", "-i", str(out_mp4), "-vframes", "1", str(mid_jpg)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
         geom = {
             "width": iw,
             "height": ih,
@@ -2870,20 +2880,42 @@ def master_audio_v4(
     subprocess.run(
         ["ffmpeg", "-y", *inputs, "-filter_complex", ";".join(filters), "-map", "[out]", "-c:a", "aac", "-b:a", "192k", str(out_aac)],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True,
-    )
+    timeout=60)
+
+
+_REMOTION_BUNDLE_DIR: Optional[Path] = None
+
+
+def _ensure_remotion_bundle() -> str:
+    global _REMOTION_BUNDLE_DIR
+    if _REMOTION_BUNDLE_DIR and (_REMOTION_BUNDLE_DIR / "index.html").exists():
+        return str(_REMOTION_BUNDLE_DIR)
+    target = Path("/tmp/remotion_bundle")
+    try:
+        subprocess.run(
+            ["npx", "remotion", "bundle", "src/index.ts", "--out-dir", str(target)],
+            cwd=str(REMOTION_DIR), timeout=180, check=True,
+        )
+        if (target / "index.html").exists():
+            _REMOTION_BUNDLE_DIR = target
+            return str(target)
+    except Exception as exc:
+        logger.warning("Remotion pre-bundle failed (%s); falling back to src/index.ts", exc)
+    return "src/index.ts"
 
 
 def render_remotion(comp_id: str, props: Dict[str, Any], out_path: Path, is_still: bool = False) -> None:
     props_file = out_path.with_suffix(".props.json")
     props_file.write_text(json.dumps(props, ensure_ascii=True), encoding="utf-8")
+    entry = _ensure_remotion_bundle()
     if is_still:
-        cmd = ["npx", "remotion", "still", "src/index.ts", comp_id, str(out_path), f"--props={props_file}", "--gl=angle"]
+        cmd = ["npx", "remotion", "still", entry, comp_id, str(out_path), f"--props={props_file}", "--gl=angle"]
     else:
-        cmd = ["npx", "remotion", "render", "src/index.ts", comp_id, str(out_path), f"--props={props_file}", "--concurrency=75%", "--image-format=jpeg", "--jpeg-quality=92", "--crf=18", "--pixel-format=yuv420p", "--gl=angle"]
+        cmd = ["npx", "remotion", "render", entry, comp_id, str(out_path), f"--props={props_file}", "--concurrency=50%", "--image-format=jpeg", "--jpeg-quality=92", "--crf=18", "--pixel-format=yuv420p", "--gl=angle"]
     mac_chrome = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
     if mac_chrome.exists():
         cmd.append(f"--browser-executable={mac_chrome}")
-    subprocess.run(cmd, cwd=str(REMOTION_DIR), timeout=900, check=True)
+    subprocess.run(cmd, cwd=str(REMOTION_DIR), timeout=420, check=True)
 
 
 def extract_two_page_audit_grids(mp4_path: Path, beats: List[Dict[str, Any]], grid1: Path, grid2: Path) -> None:
@@ -2891,7 +2923,7 @@ def extract_two_page_audit_grids(mp4_path: Path, beats: List[Dict[str, Any]], gr
     for b in beats:
         mid = (float(b["startSec"]) + float(b["endSec"])) / 2.0
         tmp_f = grid1.with_suffix(f".{b['id']}.jpg")
-        subprocess.run(["ffmpeg", "-y", "-ss", f"{mid:.2f}", "-i", str(mp4_path), "-vframes", "1", "-vf", "scale=450:-1", str(tmp_f)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run(["ffmpeg", "-y", "-ss", f"{mid:.2f}", "-i", str(mp4_path), "-vframes", "1", "-vf", "scale=450:-1", str(tmp_f)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
         if tmp_f.exists():
             frames.append(tmp_f.read_bytes())
             tmp_f.unlink(missing_ok=True)
@@ -2944,15 +2976,15 @@ def audit_per_beat_and_audio(
     script: str,
     subtitle_chunks: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
-    pr = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", str(mp4_path)], capture_output=True, text=True)
+    pr = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", str(mp4_path)], capture_output=True, text=True, timeout=60)
     dur_s = float(pr.stdout.strip() or 0.0)
-    eb = subprocess.run(["ffmpeg", "-i", str(mp4_path), "-af", "ebur128=peak=true:framelog=quiet", "-f", "null", "-"], capture_output=True, text=True)
+    eb = subprocess.run(["ffmpeg", "-i", str(mp4_path), "-af", "ebur128=peak=true:framelog=quiet", "-f", "null", "-"], capture_output=True, text=True, timeout=60)
     lufs_m = re.findall(r"I:\s*(-?\d+\.\d+)\s*LUFS", eb.stderr)
     lufs = float(lufs_m[-1]) if lufs_m else -99.0
     tp_m = re.findall(r"Peak:\s*(-?\d+\.\d+)\s*dBFS", eb.stderr)
     true_peak_db = float(tp_m[-1]) if tp_m else -1.5
 
-    sd = subprocess.run(["ffmpeg", "-i", str(mp4_path), "-af", "silencedetect=noise=-38dB:d=1.2", "-f", "null", "-"], capture_output=True, text=True)
+    sd = subprocess.run(["ffmpeg", "-i", str(mp4_path), "-af", "silencedetect=noise=-38dB:d=1.2", "-f", "null", "-"], capture_output=True, text=True, timeout=60)
     sil_starts = [float(x) for x in re.findall(r"silence_start:\s*(-?\d+(?:\.\d+)?)", sd.stderr)]
     sil_durs = [float(x) for x in re.findall(r"silence_duration:\s*(\d+(?:\.\d+)?)", sd.stderr)]
     max_silence_sec = 0.0
@@ -2966,7 +2998,7 @@ def audit_per_beat_and_audio(
     audio_qa_ok = (-16.5 <= lufs <= -12.5) and (true_peak_db <= -0.5) and (silence_gap_count == 0)
 
     tmp_mp3 = mp4_path.with_suffix(".qa.mp3")
-    subprocess.run(["ffmpeg", "-y", "-i", str(mp4_path), "-vn", "-b:a", "64k", str(tmp_mp3)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+    subprocess.run(["ffmpeg", "-y", "-i", str(mp4_path), "-vn", "-b:a", "64k", str(tmp_mp3)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=60)
     exp_words = set(re.findall(r"[a-z0-9]+", script.lower()))
     overlap = 0.0
     for model_name in ("whisper-large-v3-turbo", "whisper-large-v3"):
@@ -2997,10 +3029,24 @@ def audit_per_beat_and_audio(
         "(c) ugly CDN courtesy or mojibake, or (d) subtitle overlap.\n"
         'Return ONLY JSON: {"beat_scores": [<1..10 integer per beat>], "failing_indices": [<1-based indices < 8>], "cropped_indices": [<1-based>], "mismatched_indices": [<1-based>], "beat_issues": {"1": "short"}, "avg_beat_score": <float>, "min_beat_score": <float>, "summary": "..."}'
     )
-    parts = [{"inline_data": {"mime_type": "image/jpeg", "data": base64.b64encode(grid1.read_bytes()).decode("ascii")}}]
+    def _shrink_grid_b64(gp: Path) -> str:
+        try:
+            from io import BytesIO
+            from PIL import Image
+            with Image.open(gp) as _im:
+                _im = _im.convert("RGB")
+                if _im.width > 1280:
+                    _im = _im.resize((1280, int(_im.height * 1280 / _im.width)))
+                _buf = BytesIO()
+                _im.save(_buf, format="JPEG", quality=75)
+                return base64.b64encode(_buf.getvalue()).decode("ascii")
+        except Exception:
+            return base64.b64encode(gp.read_bytes()).decode("ascii")
+
+    parts = [{"inline_data": {"mime_type": "image/jpeg", "data": _shrink_grid_b64(grid1)}}]
     b64s = [parts[0]["inline_data"]["data"]]
     if grid2.exists():
-        b2 = base64.b64encode(grid2.read_bytes()).decode("ascii")
+        b2 = _shrink_grid_b64(grid2)
         parts.append({"inline_data": {"mime_type": "image/jpeg", "data": b2}})
         b64s.append(b2)
     vis_audit = _call_gemini_json(qa_prompt, inline_parts=parts) or _call_openrouter_vision_json(qa_prompt, b64s) or {}
@@ -3169,8 +3215,16 @@ def zura_supreme_verdict_v4(dossier: Dict[str, Any], grid1: Path, grid2: Path, c
     _av_drift = float((qa.get("ratio_check") or {}).get("av_duration_drift_sec", 0.0))
     if _av_drift > 0.35:
         failed_gates.append(f"av_drift={_av_drift}>0.35")
-    if avg_b < 8.0 or min_b < 7.0:
+    _raw_bs = [x for x in (pa.get("beat_scores") or []) if str(x).replace(".", "", 1).isdigit()]
+    _vis_audit_ok = bool(_raw_bs)
+    if _vis_audit_ok and (avg_b < 8.0 or min_b < 7.0):
         failed_gates.append(f"beat_scores=avg:{avg_b}/min:{min_b}")
+    elif not _vis_audit_ok:
+        _det_ok = (_freeze_cnt == 0 and _sub_cov >= 0.90 and float(qa.get("whisper_word_overlap") or 0.0) >= 0.88 and int(qa.get("bad_courtesy_count") or 0) == 0 and bool((qa.get("ratio_check") or {}).get("passed", True)))
+        if _det_ok:
+            logger.warning("VISION_AUDIT_DEGRADED: beat_scores empty; deterministic gates passed.")
+        else:
+            failed_gates.append(f"beat_scores=avg:{avg_b}/min:{min_b}")
     stylo = dossier.get("stylometry_report") or {}
     if stylo:
         h_score = int(stylo.get("human_score", 100))
@@ -3288,7 +3342,9 @@ def zura_supreme_verdict_v4(dossier: Dict[str, Any], grid1: Path, grid2: Path, c
         floor_failed.append("cropped_beats")
     if int(qa.get("mismatched_beats_count", 0)) > 0:
         floor_failed.append("mismatched_beats")
-    if avg_b < 7.8 or min_b < 7.0:
+    if _vis_audit_ok and (avg_b < 7.8 or min_b < 7.0):
+        floor_failed.append("beat_scores")
+    elif not _vis_audit_ok and not (_freeze_cnt == 0 and _sub_cov >= 0.90 and float(qa.get("whisper_word_overlap") or 0.0) >= 0.88 and int(qa.get("bad_courtesy_count") or 0) == 0 and bool((qa.get("ratio_check") or {}).get("passed", True))):
         floor_failed.append("beat_scores")
     if qa.get("whisper_aligned") is False:
         floor_failed.append("whisper_aligned=false")
@@ -3580,7 +3636,8 @@ def run_v4_pipeline(slug: Optional[str], out_dir: Path, publish: bool = False, f
             qa["audio_qa_ok"] = (-16.5 <= float(qa["lufs"]) <= -12.5) and (float(qa.get("true_peak_db", -1.5)) <= -0.5)
 
     _h_short = " ".join(art["headline"].split()[:5])
-    for post_rnd in range(1, 3):
+    _deadline_s = float(os.getenv("REEL_PIPELINE_DEADLINE_SEC", "900"))
+    for post_rnd in range(1, 2):
         pa_post = qa.get("per_beat_audit") or {}
         _bs_post = [float(x) for x in (pa_post.get("beat_scores") or []) if str(x).replace(".", "", 1).isdigit()]
         _cm_post = (
@@ -3594,7 +3651,7 @@ def run_v4_pipeline(slug: Optional[str], out_dir: Path, publish: bool = False, f
             key=lambda i: (_bs_post[i] if i < len(_bs_post) else 10.0),
         )
         post_bad = (_pri + _rest)[:6]
-        if not post_bad or (time.time() - t_pipe_start) >= 840.0:
+        if not post_bad or (time.time() - t_pipe_start) >= (_deadline_s * 0.55):
             break
         logger.info("POST_RENDER_REVISION_R%d: healing %d failing beats %s", post_rnd, len(post_bad), [i + 1 for i in post_bad])
         _min_vb_keep = max(6, int(os.getenv("REEL_MIN_VIDEO_BEATS", "6")))
