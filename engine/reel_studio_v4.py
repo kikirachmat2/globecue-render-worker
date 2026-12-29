@@ -203,7 +203,11 @@ def _call_sambanova_vision_json(prompt: str, imgs_b64: List[str]) -> Optional[Di
                 timeout=20,
             )
             if r.status_code != 200:
+                logger.warning("VISION_HTTP provider=sambanova model=gemma-4-31B-it status=%s body=%s", r.status_code, (r.text or "")[:120])
+            if r.status_code != 200:
                 logger.warning("VISION_HTTP provider=openrouter model=%s status=%s body=%s", model, r.status_code, (r.text or "")[:120])
+                if r.status_code in (404, 429):
+                    _OR_VISION_COOLDOWN[model] = time.time() + 300.0
             if r.status_code == 200:
                 txt = (r.json().get("choices") or [{}])[0].get("message", {}).get("content", "")
                 s, e = txt.find("{"), txt.rfind("}")
@@ -228,7 +232,7 @@ def _call_gemini_json(prompt: str, inline_parts: Optional[List[Dict[str, Any]]] 
     if _WORKING_GEMINI:
         attempts.append(_WORKING_GEMINI)
     for key in _gemini_keys():
-        for model in ("gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash", "gemini-flash-latest"):
+        for model in ("gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-flash-lite-latest", "gemini-3-flash-preview", "gemini-flash-latest"):
             if (key, model) not in attempts:
                 attempts.append((key, model))
     req_timeout = 28 if inline_parts else 14
@@ -242,6 +246,8 @@ def _call_gemini_json(prompt: str, inline_parts: Optional[List[Dict[str, Any]]] 
                 json=payload,
                 timeout=req_timeout,
             )
+            if inline_parts and r.status_code != 200:
+                logger.warning("VISION_HTTP provider=gemini model=%s status=%s body=%s", model, r.status_code, (r.text or "")[:120])
             if r.status_code == 429:
                 _GEMINI_COOLDOWN[(key, model)] = now_ts + 65.0
                 continue
@@ -277,9 +283,11 @@ def _call_openrouter_vision_json(prompt: str, imgs_b64: List[str]) -> Optional[D
     for b64 in imgs_b64:
         content.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}})
     for model in (
-        "qwen/qwen2.5-vl-72b-instruct:free",
-        "meta-llama/llama-3.2-11b-vision-instruct:free",
-        "google/gemma-3-27b-it:free",
+        "google/gemma-4-31b-it:free",
+        "google/gemma-4-26b-a4b-it:free",
+        "nvidia/nemotron-3.5-super-vl:free",
+        "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
+        "particle-ai/particle-1:free",
     ):
         if _OR_VISION_COOLDOWN.get(model, 0.0) > _now_or:
             continue
@@ -304,6 +312,8 @@ def _call_openrouter_vision_json(prompt: str, imgs_b64: List[str]) -> Optional[D
 
 
 def _call_groq_vision_json(prompt: str, imgs_b64: List[str]) -> Optional[Dict[str, Any]]:
+    # Groq exposes no multimodal Vision models as of Dec 2026 (live /models verified); avoid 404 loops.
+    return None
     keys = _groq_keys()
     if not keys or not imgs_b64:
         return None
@@ -3374,7 +3384,7 @@ def zura_supreme_verdict_v4(dossier: Dict[str, Any], grid1: Path, grid2: Path, c
         "Score 8 weighted pillars (SUM = 100 pts max):\n"
         "1. scroll_stop_hook (0-15): First 3s cover + lower-third hook + opening spoken line tension/curiosity gap.\n"
         "2. script_retention_and_pacing (0-15): Open loops, escalation, natural human rhythm, zero dry summary fluff.\n"
-        "3. footage_authenticity_and_relevance (0-15): Real news footage majority, literal beat match, minimal stock.\n"
+        "3. footage_authenticity_and_relevance (0-15): Strong broadcast mix (>=4 real news/editorial videos + smooth animated editorial photos), literal beat match, minimal stock.\n"
         "4. visual_frame_and_composition (0-10): Full-screen edge-to-edge 9:16, zero cropped heads/subjects, safe zones.\n"
         "5. motion_and_effects_craft (0-10): Dynamic real clips + smooth Ken Burns motion on photos, zero frozen slides.\n"
         "6. subtitle_and_typography (0-10): Crisp readable karaoke subtitles, clean publisher credits, high coverage.\n"
