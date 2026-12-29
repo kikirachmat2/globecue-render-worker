@@ -3554,6 +3554,7 @@ def zura_supreme_verdict_v4(dossier: Dict[str, Any], grid1: Path, grid2: Path, c
         strict_dims_ok = min_dim >= 14
         floor_dims_ok = min_dim >= int(os.getenv("REEL_DIM_FLOOR", "13"))
 
+    zura_floor = int(os.getenv("REEL_ZURA_FLOOR", "72"))
     will_grow = bool(res.get("will_attract_viewers_and_followers")) or (score >= zura_floor and floor_dims_ok and hard_ok)
     res["will_attract_viewers_and_followers"] = will_grow
 
