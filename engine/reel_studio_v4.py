@@ -2776,6 +2776,9 @@ def source_and_verify_media_v4(
             seen_hashes.add(hashlib.md5(b).hexdigest())
             cover_fp = _analyze_image_geometry(b)["focalPoint"]
 
+    if only_indices is None and os.getenv("REEL_FORMAT_MODE", "explainer_card").strip().lower() == "explainer_card":
+        return _source_explainer_card_media(article, beats, job_id, mood, cov_path, cover_fp, seen_vids)
+
     for idx, b in enumerate(beats):
         if only_indices is not None and idx not in only_indices:
             continue
@@ -3423,10 +3426,11 @@ def zura_supreme_verdict_v4(dossier: Dict[str, Any], grid1: Path, grid2: Path, c
     min_b = float(pa.get("min_beat_score") or 0.0)
 
     low_720 = os.getenv("REEL_LOW_RAM_720P", "1") == "1"
-    _min_vb = int(os.getenv("REEL_MIN_VIDEO_BEATS", "2"))
+    _is_explainer = os.getenv("REEL_FORMAT_MODE", "explainer_card").strip().lower() == "explainer_card"
+    _min_vb = int(os.getenv("REEL_MIN_VIDEO_BEATS", "0" if _is_explainer else "2"))
     _min_real_vb = int(os.getenv("REEL_MIN_REAL_VIDEO_BEATS", "0"))
     _max_px = int(os.getenv("REEL_MAX_PIXABAY_BEATS", "14"))
-    _max_photos = int(os.getenv("REEL_MAX_PHOTO_BEATS", "12"))
+    _max_photos = int(os.getenv("REEL_MAX_PHOTO_BEATS", "14" if _is_explainer else "12"))
     _px_tot = int(stats.get("pixabay_total_beats", stats.get("pixabay_beats", 0)))
     _real_vb = int(stats.get("real_video_beats", stats.get("video_beats", 0)))
     _photo_tot = int(stats.get("photo_beats", 0))
@@ -3854,6 +3858,112 @@ def pre_render_visual_audit_and_heal(
 _SESSION_TRIED_SLUGS: set = set()
 
 
+def _source_explainer_card_media(
+    article: Dict[str, Any],
+    beats: List[Dict[str, Any]],
+    job_id: str,
+    mood: str,
+    cov_path: Path,
+    cover_fp: List[int],
+    seen_vids: set,
+) -> Tuple[List[Dict[str, Any]], Dict[str, int], List[int]]:
+    """Deterministic Bloomberg/Economist-style News Explainer Card media assembly."""
+    assets_dir = JOB_ASSETS_ROOT / job_id
+    assets_dir.mkdir(parents=True, exist_ok=True)
+    cov_bytes = cov_path.read_bytes() if cov_path.exists() else b""
+    cov_geom = _analyze_image_geometry(cov_bytes) if cov_bytes else {"width": 1080, "height": 1080, "aspectRatio": 1.0, "orientation": "square", "focalPoint": cover_fp}
+    hero_anchors = {0, len(beats) // 2, max(0, len(beats) - 1)}
+    broll_slots = {2, max(4, len(beats) - 4)} - hero_anchors
+    pkey = os.getenv("PIXABAY_API_KEY", "").strip()
+    cgi_ban = {"3d", "render", "cgi", "animation", "cartoon", "abstract", "fractal", "neon", "illustration", "graphic", "vr"}
+    anchor_motions = ("zoom_in", "pan_right", "zoom_out")
+    anchor_idx = 0
+
+    for idx, b in enumerate(beats):
+        if idx in hero_anchors:
+            b.update({
+                "visualType": "photo",
+                "mediaRole": "real_news_photo",
+                "isHeroAnchor": True,
+                "isGraphic": False,
+                "mediaUrl": f"job_assets/{job_id}/cover.jpg",
+                "backdropUrl": f"job_assets/{job_id}/cover.jpg",
+                "courtesy": str(article.get("credit") or "Photo: GlobeCue"),
+                "focalPoint": cov_geom.get("focalPoint") or cover_fp,
+                "naturalWidth": cov_geom.get("width", 1080),
+                "naturalHeight": cov_geom.get("height", 1080),
+                "aspectRatio": cov_geom.get("aspectRatio", 1.0),
+                "orientation": cov_geom.get("orientation", "square"),
+                "motion": anchor_motions[anchor_idx % len(anchor_motions)],
+                "preRenderScore": 9.0,
+            })
+            anchor_idx += 1
+            continue
+
+        vid_ok = False
+        if idx in broll_slots and pkey:
+            px_q = str(b.get("brollQuery") or b.get("visualQuery") or article.get("headline") or "")[:45]
+            try:
+                pr = requests.get(
+                    "https://pixabay.com/api/videos/",
+                    params={"key": pkey, "q": px_q, "video_type": "film", "per_page": 6, "safesearch": "true"},
+                    timeout=10,
+                )
+                if pr.status_code == 200:
+                    for h in pr.json().get("hits") or []:
+                        tags = {t.strip().lower() for t in str(h.get("tags") or "").split(",")}
+                        if tags & cgi_ban or int(h.get("duration") or 0) < 6:
+                            continue
+                        vids = h.get("videos") or {}
+                        vobj = vids.get("large") or vids.get("medium") or {}
+                        vurl = vobj.get("url")
+                        vid = f"px_{h.get('id')}"
+                        if vid not in seen_vids and vurl and int(vobj.get("width") or 960) >= 960:
+                            vp = assets_dir / f"beat_{idx + 1}_{int(time.time())}.mp4"
+                            bg = assets_dir / f"beat_{idx + 1}_bg.jpg"
+                            vr = requests.get(vurl, timeout=20)
+                            if vr.status_code == 200 and len(vr.content) > 40_000:
+                                vp.write_bytes(vr.content)
+                                seen_vids.add(vid)
+                                b.update({
+                                    "visualType": "video",
+                                    "mediaRole": "broll_video",
+                                    "isGraphic": False,
+                                    "mediaUrl": f"job_assets/{job_id}/{vp.name}",
+                                    "backdropUrl": f"job_assets/{job_id}/cover.jpg",
+                                    "courtesy": "Footage: Pixabay",
+                                    "orientation": "landscape",
+                                    "aspectRatio": 1.77,
+                                    "preRenderScore": 8.5,
+                                })
+                                vid_ok = True
+                                break
+            except Exception as exc:
+                logger.debug("Explainer Pixabay B-roll skip beat=%d: %s", idx + 1, exc)
+
+        if not vid_ok:
+            _convert_beat_to_graphic(b, article)
+
+    _vid_tot = sum(1 for x in beats if x.get("visualType") == "video")
+    _pho_tot = sum(1 for x in beats if x.get("visualType") == "photo")
+    _gfx_tot = sum(1 for x in beats if x.get("visualType") == "graphic")
+    _px_tot = sum(1 for x in beats if "pixabay" in str(x.get("courtesy") or "").lower())
+    stats = {
+        "video_beats": _vid_tot,
+        "real_video_beats": 0,
+        "photo_beats": _pho_tot,
+        "graphic_beats": _gfx_tot,
+        "cover_fallback_beats": 0,
+        "pixabay_beats": _px_tot,
+        "pixabay_video_beats": _px_tot,
+        "pixabay_photo_beats": 0,
+        "pixabay_total_beats": _px_tot,
+        "real_footage_beats": max(0, len(beats) - _px_tot),
+    }
+    logger.info("EXPLAINER_CARD_MEDIA_STATS: %s", stats)
+    return beats, stats, cover_fp
+
+
 def _convert_beat_to_graphic(beat: Dict[str, Any], art: Dict[str, Any]) -> None:
     spoken = _clean_text(beat.get("spokenText") or "")
     title = _clean_text(beat.get("lowerThirdTitle") or "")
@@ -3963,7 +4073,7 @@ def _pre_render_batch_visual_gate(
             continue
         use_gfx = bool(item.get("use_graphic"))
         can_gfx = idx > 0 and gfx_cnt < 4 and (beats[idx].get("visualType") != "video" or vid_cnt > min_vb)
-        if use_gfx and can_gfx:
+        if use_gfx and can_gfx or os.getenv("REEL_FORMAT_MODE", "explainer_card").strip().lower() == "explainer_card":
             if beats[idx].get("visualType") == "video":
                 vid_cnt -= 1
             _convert_beat_to_graphic(beats[idx], art)

@@ -21,7 +21,7 @@ export const DataCalloutCard: React.FC<DataCardProps> = ({ stat, label, accent, 
   return (
     <AbsoluteFill
       style={{
-        background: `radial-gradient(circle at ${bgX}% 38%, #162033 0%, #0B0D12 75%)`,
+        background: `radial-gradient(circle at ${bgX}% 38%, #243554 0%, #111B2E 65%, #0D1526 100%)`,
         justifyContent: "flex-start",
         paddingTop: is4x5 ? 250 : 520,
         paddingLeft: is4x5 ? 64 : 60,
@@ -72,7 +72,7 @@ export const QuoteCard: React.FC<QuoteCardProps> = ({ quote, author, accent, is4
   return (
     <AbsoluteFill
       style={{
-        background: `radial-gradient(circle at ${bgX}% 35%, #1A2234 0%, #0B0D12 78%)`,
+        background: `radial-gradient(circle at ${bgX}% 35%, #243554 0%, #111B2E 65%, #0D1526 100%)`,
         justifyContent: "flex-start",
         paddingTop: is4x5 ? 235 : 500,
         paddingLeft: is4x5 ? 64 : 60,
@@ -129,7 +129,7 @@ export const EditorialKeyPointCard: React.FC<EditorialKeyPointProps> = ({
   return (
     <AbsoluteFill
       style={{
-        background: `radial-gradient(circle at ${bgX}% 36%, #172136 0%, #0B0D12 78%)`,
+        background: `radial-gradient(circle at ${bgX}% 36%, #243554 0%, #111B2E 65%, #0D1526 100%)`,
         justifyContent: "flex-start",
         paddingTop: is4x5 ? 210 : 455,
         paddingLeft: 56,

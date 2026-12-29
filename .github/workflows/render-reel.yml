@@ -22,7 +22,7 @@ on:
       attempts:
         description: "Max render attempts per vault_fill run (1-2)"
         required: false
-        default: "2"
+        default: "1"
       publish:
         description: "Backward-compat input (worker only deposits to vault)"
         required: false
@@ -137,11 +137,12 @@ jobs:
           TAVILY_API_KEY: ${{ secrets.TAVILY_API_KEY }}
           PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
           REEL_MATRIX_SLOT: ${{ matrix.slot }}
+          REEL_FORMAT_MODE: "explainer_card"
           REEL_LOW_RAM_720P: "0"
           REEL_FFMPEG_PRESET: "veryfast"
           REEL_SKIP_YOUTUBE: "1"
-          REEL_MAX_VIDEO_BEATS: "4"
-          REEL_MIN_VIDEO_BEATS: "2"
+          REEL_MAX_VIDEO_BEATS: "2"
+          REEL_MIN_VIDEO_BEATS: "0"
           REEL_MIN_REAL_VIDEO_BEATS: "0"
           REEL_MAX_PIXABAY_BEATS: "14"
           REEL_MAX_VIDEO_REUSE: "2"
@@ -159,7 +160,7 @@ jobs:
           MODE: ${{ github.event.inputs.mode || 'vault_fill' }}
           ARTICLE_SLUG: ${{ github.event.inputs.article_slug || '' }}
           TARGET_STOCK: ${{ github.event.inputs.target_stock || '3' }}
-          ATTEMPTS: ${{ github.event.inputs.attempts || '2' }}
+          ATTEMPTS: ${{ github.event.inputs.attempts || '1' }}
         run: |
           if [ "$MODE" = "single_slug" ] && [ -n "$ARTICLE_SLUG" ]; then
             python3 -u engine/reel_studio_v4.py --slug "$ARTICLE_SLUG" --engine auto --out-dir /tmp/reel_out

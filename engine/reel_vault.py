@@ -119,12 +119,16 @@ def _merge_vault_state(remote: Dict[str, Any], local: Dict[str, Any]) -> Dict[st
     return merged
 
 
-def save_reel_vault(vault: Dict[str, Any]) -> bool:
+def save_reel_vault(vault: Dict[str, Any], overwrite: bool = False) -> bool:
     sb_url, sb_key, bucket = _sb_cfg()
     if not sb_url or not sb_key:
         return False
-    remote = load_reel_vault(target_stock=int(vault.get("target_stock") or 3))
-    merged = _merge_vault_state(remote, vault)
+    if overwrite:
+        merged = dict(vault)
+        merged["updated_at"] = time.time()
+    else:
+        remote = load_reel_vault(target_stock=int(vault.get("target_stock") or 3))
+        merged = _merge_vault_state(remote, vault)
     try:
         r = requests.post(
             f"{sb_url}/storage/v1/object/{bucket}/{VAULT_OBJECT_PATH}",
