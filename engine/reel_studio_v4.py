@@ -214,7 +214,7 @@ def _call_gemini_json(prompt: str, inline_parts: Optional[List[Dict[str, Any]]] 
     if _WORKING_GEMINI:
         attempts.append(_WORKING_GEMINI)
     for key in _gemini_keys():
-        for model in ("gemini-3.5-flash-lite", "gemini-3.7-flash", "gemini-3.1-flash-lite", "gemini-flash-latest", "gemini-3-flash-preview"):
+        for model in ("gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash", "gemini-flash-latest"):
             if (key, model) not in attempts:
                 attempts.append((key, model))
     req_timeout = 28 if inline_parts else 14
@@ -263,11 +263,9 @@ def _call_openrouter_vision_json(prompt: str, imgs_b64: List[str]) -> Optional[D
     for b64 in imgs_b64:
         content.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}})
     for model in (
-        "google/gemma-4-31b-it:free",
-        "nvidia/nemotron-3.5-super-vl:free",
-        "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
-        "particle-ai/particle-1:free",
-        "google/gemma-4-26b-a4b-it:free",
+        "qwen/qwen2.5-vl-72b-instruct:free",
+        "meta-llama/llama-3.2-11b-vision-instruct:free",
+        "google/gemma-3-27b-it:free",
     ):
         if _OR_VISION_COOLDOWN.get(model, 0.0) > _now_or:
             continue
@@ -289,6 +287,79 @@ def _call_openrouter_vision_json(prompt: str, imgs_b64: List[str]) -> Optional[D
             _OR_VISION_COOLDOWN[model] = time.time() + 120.0
             logger.debug("OpenRouter Vision error (%s): %s", model, exc)
     return None
+
+
+def _call_groq_vision_json(prompt: str, imgs_b64: List[str]) -> Optional[Dict[str, Any]]:
+    keys = _groq_keys()
+    if not keys or not imgs_b64:
+        return None
+    content: List[Dict[str, Any]] = [{"type": "text", "text": prompt}]
+    for b64 in imgs_b64[:4]:
+        content.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}})
+    for key in keys:
+        for model in ("meta-llama/llama-4-scout-17b-16e-instruct", "meta-llama/llama-4-maverick-17b-128e-instruct"):
+            try:
+                r = requests.post(
+                    "https://api.groq.com/openai/v1/chat/completions",
+                    headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+                    json={"model": model, "messages": [{"role": "user", "content": content}], "temperature": 0.15, "max_tokens": 1500},
+                    timeout=25,
+                )
+                if r.status_code == 200:
+                    txt = (r.json().get("choices") or [{}])[0].get("message", {}).get("content", "")
+                    s, e = txt.find("{"), txt.rfind("}")
+                    if s != -1 and e > s:
+                        return json.loads(txt[s : e + 1])
+            except Exception as exc:
+                logger.debug("Groq Vision error (%s): %s", model, exc)
+    return None
+
+
+def verify_script_factual_grounding(article: Dict[str, Any], storyboard: Dict[str, Any]) -> Dict[str, Any]:
+    """Deterministic fact & number grounding gate: blocks hallucinated stats/years/currency not in source article."""
+    parts: List[str] = [
+        str(article.get("title") or ""),
+        str(article.get("standfirst") or ""),
+        str(article.get("summary") or ""),
+        str(article.get("body") or ""),
+    ]
+    for blk in (article.get("body_blocks") or []):
+        if isinstance(blk, dict):
+            parts.append(str(blk.get("text") or blk.get("content") or blk.get("heading") or ""))
+    for kf in (article.get("key_figures") or []):
+        if isinstance(kf, dict):
+            parts.append(f"{kf.get('value', '')} {kf.get('label', '')}")
+    corpus = re.sub(r"\s+", " ", " ".join(parts).lower()).replace(",", "")
+
+    script_chunks: List[str] = [str(storyboard.get("hook_headline") or "")]
+    for b in (storyboard.get("beats") or []):
+        if isinstance(b, dict):
+            script_chunks.append(str(b.get("spokenText") or b.get("narration") or ""))
+            script_chunks.append(str(b.get("lowerThird") or b.get("lower_third") or ""))
+    script_text = " ".join(script_chunks)
+
+    pattern = re.compile(
+        r"\$\d+(?:[.,]\d+)?(?:\s*(?:k|m|b|t|thousand|million|billion|trillion))?\b"
+        r"|\b\d+(?:[.,]\d+)?%"
+        r"|\b(?:19|20)\d{2}\b"
+        r"|\b\d+(?:[.,]\d+)?\s*(?:thousand|million|billion|trillion)\b"
+        r"|\b\d{4,}\b",
+        re.IGNORECASE,
+    )
+    ungrounded: List[str] = []
+    seen = set()
+    for m in pattern.finditer(script_text):
+        raw = m.group(0).strip()
+        norm = re.sub(r"\s+", " ", raw.lower()).replace(",", "")
+        if norm in seen:
+            continue
+        seen.add(norm)
+        if norm not in corpus:
+            # Also allow bare digits if currency/unit was formatted slightly differently in corpus
+            digits_only = re.sub(r"[^0-9.]", "", norm)
+            if not (digits_only and len(digits_only) >= 2 and digits_only in corpus):
+                ungrounded.append(raw)
+    return {"ok": len(ungrounded) == 0, "ungrounded_figures": ungrounded[:10]}
 
 
 def _call_groq_json(prompt: str, model: str = "openai/gpt-oss-120b") -> Optional[Dict[str, Any]]:
@@ -848,6 +919,10 @@ def create_and_audit_storyboard_v4(article: Dict[str, Any], prev_feedback: str =
     draft["beats"] = beats
     draft["debate_question"] = _clean_text(draft.get("debate_question") or "What is your take on this?")
     draft["narration_script"] = " ".join(b.get("spokenText", "") for b in beats if not b.get("isSot")).strip()
+    fg = verify_script_factual_grounding(article, draft)
+    draft["factual_grounding"] = fg
+    if not fg["ok"]:
+        logger.warning("FACT_GROUNDING_MISMATCH: ungrounded=%s", fg["ungrounded_figures"])
 
     # Anti-AI-Slop Stylometry Gate (human_score >= 90, up to 3 rewrite rounds)
     stylo: Dict[str, Any] = {"human_score": 100, "burstiness_cv": 0.4, "passed": True, "threshold": 90}
@@ -1760,7 +1835,7 @@ def vision_tournament_pick(
         "(3) watermark, stock template, 3D CGI clipart, split-screen thumbnail, flyer, or heavy baked-in text.\n"
         'Return ONLY JSON: {"ranked": [{"index": <1..6>, "score": <0.0..10.0>, "matches_narration": true, "crop_safe_9x16": true, "issue": "short"}], "reason": "short"}'
     )
-    res = _call_gemini_json(prompt, inline_parts=[{"inline_data": {"mime_type": "image/jpeg", "data": b64}}]) or _call_openrouter_vision_json(prompt, [b64])
+    res = _call_gemini_json(prompt, inline_parts=[{"inline_data": {"mime_type": "image/jpeg", "data": b64}}]) or _call_groq_vision_json(prompt, [b64]) or _call_openrouter_vision_json(prompt, [b64])
     if not res:
         scored: List[Tuple[int, float, bytes, Dict[str, Any]]] = []
         for idx, (b, m) in enumerate(cands):
@@ -2323,7 +2398,7 @@ def _download_and_verify_video(
             "(3) sticky-note wall, 3D CGI animation, toy figurines, blank screen, text-only intro, or large burned-in subtitle banners.\n"
             'Return ONLY JSON: {"approved": true, "visual_matches_narration": true, "crop_safe_9x16": true, "score": <0..10>, "reason": "short"}'
         )
-        vres = _call_gemini_json(vprompt, inline_parts=[{"inline_data": {"mime_type": "image/jpeg", "data": b64}}]) or _call_openrouter_vision_json(vprompt, [b64])
+        vres = _call_gemini_json(vprompt, inline_parts=[{"inline_data": {"mime_type": "image/jpeg", "data": b64}}]) or _call_groq_vision_json(vprompt, [b64]) or _call_openrouter_vision_json(vprompt, [b64])
         if vres is None:
             raw_mp4.unlink(missing_ok=True)
             return None
@@ -3049,7 +3124,7 @@ def audit_per_beat_and_audio(
         b2 = _shrink_grid_b64(grid2)
         parts.append({"inline_data": {"mime_type": "image/jpeg", "data": b2}})
         b64s.append(b2)
-    vis_audit = _call_gemini_json(qa_prompt, inline_parts=parts) or _call_openrouter_vision_json(qa_prompt, b64s) or {}
+    vis_audit = _call_gemini_json(qa_prompt, inline_parts=parts) or _call_groq_vision_json(qa_prompt, b64s) or _call_openrouter_vision_json(qa_prompt, b64s) or {}
 
     raw_scores = [int(x) for x in (vis_audit.get("beat_scores") or []) if str(x).isdigit()]
     if raw_scores:
@@ -3262,11 +3337,21 @@ def zura_supreme_verdict_v4(dossier: Dict[str, Any], grid1: Path, grid2: Path, c
 
     vision_res = (
         (_call_gemini_json(zura_prompt, inline_parts=parts) if parts else None)
+        or (_call_groq_vision_json(zura_prompt, b64s) if b64s else None)
         or (_call_sambanova_vision_json(zura_prompt, b64s) if b64s else None)
         or (_call_openrouter_vision_json(zura_prompt, b64s) if b64s else None)
     )
-    res = vision_res or _call_groq_json(zura_prompt, model="openai/gpt-oss-120b") or {}
+    res = vision_res or {}
     res["used_vision"] = bool(vision_res)
+    if not vision_res:
+        logger.warning("VISION_UNAVAILABLE: all Vision providers failed; blocking publish fail-closed.")
+        if "vision_unavailable" not in failed_gates:
+            failed_gates.append("vision_unavailable")
+            hard_ok = False
+    if not ((dossier.get("storyboard") or {}).get("factual_grounding") or {}).get("ok", True):
+        if "ungrounded_figures" not in failed_gates:
+            failed_gates.append("ungrounded_figures")
+            hard_ok = False
     dims = res.get("dimensions") or {}
     # Normalize weighted min-ratio check: each pillar must achieve >= 70% for strict, >= 60% for floor
     _max_map = {
@@ -3501,7 +3586,7 @@ def pre_render_visual_audit_and_heal(
             "(c) watermark, heavy baked-in text, blurry, or unrelated stock slop.\n"
             'Return ONLY JSON: {"failing_indices": [<1-based>], "cropped_indices": [<1-based>], "mismatched_indices": [<1-based>], "reason": "short"}'
         )
-        vres = _call_gemini_json(prompt, inline_parts=parts) or _call_openrouter_vision_json(prompt, b64s) or {}
+        vres = _call_gemini_json(prompt, inline_parts=parts) or _call_groq_vision_json(prompt, b64s) or _call_openrouter_vision_json(prompt, b64s) or {}
 
         bad_1idx = (
             set(int(x) for x in (vres.get("failing_indices") or []) if 1 <= int(x) <= len(beats))
