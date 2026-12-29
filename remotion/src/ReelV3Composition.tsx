@@ -1,50 +1,88 @@
 import React from "react";
-import { Audio, Sequence, staticFile } from "remotion";
-import { ReelV3Props } from "./types";
-import { Watermark } from "./components/Watermark";
-import { EditorialSubtitles } from "./components/EditorialSubtitles";
-import { NewspaperHookStage } from "./components/NewspaperHookStage";
-import { BrollFullStage } from "./components/BrollFullStage";
-import { SplitEditorialStage } from "./components/SplitEditorialStage";
-import { CartographicMapStage } from "./components/CartographicMapStage";
-import { DataOverlayStage } from "./components/DataOverlayStage";
-import { PaperQuoteStage } from "./components/PaperQuoteStage";
+import {
+  AbsoluteFill,
+  Audio,
+  Img,
+  OffthreadVideo,
+  Sequence,
+  interpolate,
+  staticFile,
+  useCurrentFrame,
+} from "remotion";
+import { BeatItem, ReelV3Props } from "./types";
+import { GlobeCueLogo } from "./components/GlobeCueLogo";
+import { YellowStampLowerThird } from "./components/YellowStampLowerThird";
+import { CenteredSubtitles } from "./components/CenteredSubtitles";
+
+const BeatStage: React.FC<{ beat: BeatItem; isFirst: boolean }> = ({ beat, isFirst }) => {
+  const frame = useCurrentFrame();
+  const dur = Math.max(1, beat.durationInFrames);
+  const scale = interpolate(frame, [0, dur], [1.0, 1.07]);
+  const fadeIn = isFirst
+    ? 1
+    : interpolate(frame, [0, 4], [0.65, 1], { extrapolateRight: "clamp" });
+
+  return (
+    <AbsoluteFill style={{ backgroundColor: "#0B0D12", opacity: fadeIn }}>
+      {beat.kind === "photo" && beat.src ? (
+        <Img
+          src={staticFile(beat.src)}
+          style={{
+            width: "100%",
+            height: "100%",
+            objectFit: "cover",
+            transform: `scale(${scale})`,
+          }}
+        />
+      ) : beat.src ? (
+        <OffthreadVideo
+          src={staticFile(beat.src)}
+          muted
+          style={{
+            width: "100%",
+            height: "100%",
+            objectFit: "cover",
+            transform: `scale(${scale})`,
+          }}
+        />
+      ) : null}
+      <AbsoluteFill
+        style={{
+          background:
+            "linear-gradient(180deg, rgba(11,13,18,0.42) 0%, rgba(11,13,18,0.0) 26%, rgba(11,13,18,0.12) 60%, rgba(11,13,18,0.82) 100%)",
+        }}
+      />
+    </AbsoluteFill>
+  );
+};
 
 export const ReelV3Composition: React.FC<ReelV3Props> = ({
-  category,
+  title,
+  sourceLine,
   audioSrc,
+  stampEndFrame,
   beats,
   captions,
 }) => {
   return (
     <>
       {audioSrc ? <Audio src={staticFile(audioSrc)} /> : null}
-
-      {beats.map((beat) => (
+      {beats.map((beat, idx) => (
         <Sequence
           key={beat.id}
           from={beat.startFrame}
           durationInFrames={beat.durationInFrames}
         >
-          {beat.visualType === "newspaper_hook" ? (
-            <NewspaperHookStage beat={beat} category={category} />
-          ) : beat.visualType === "split_editorial" ? (
-            <SplitEditorialStage beat={beat} />
-          ) : beat.visualType === "map_zoom" ? (
-            <CartographicMapStage beat={beat} />
-          ) : beat.visualType === "data_overlay" ? (
-            <DataOverlayStage beat={beat} category={category} />
-          ) : beat.visualType === "paper_quote" ? (
-            <PaperQuoteStage beat={beat} category={category} />
-          ) : (
-            <BrollFullStage beat={beat} />
-          )}
-          <Watermark theme={beat.theme} />
+          <BeatStage beat={beat} isFirst={idx === 0} />
         </Sequence>
       ))}
-
-      {/* Global root-timeline subtitles (never resets inside Sequence) */}
-      <EditorialSubtitles captions={captions} />
+      <GlobeCueLogo />
+      <YellowStampLowerThird
+        title={title}
+        sourceLine={sourceLine}
+        stampEndFrame={stampEndFrame}
+      />
+      <CenteredSubtitles captions={captions} />
     </>
   );
 };

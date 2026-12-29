@@ -12,7 +12,29 @@ import requests
 from PIL import Image
 
 BROWSER_UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-BAD_TAGS = {"cartoon", "animation", "3d render", "green screen", "chroma", "abstract background", "fractal", "blinds", "curtain", "shutter", "window"}
+BAD_TAGS = {
+    "cartoon", "animation", "3d render", "green screen", "chroma", "abstract background",
+    "fractal", "blinds", "curtain", "shutter", "window", "fitness", "yoga", "workout",
+    "police", "handcuffs", "jail", "glitch",
+}
+
+ENTITY_VISUAL_MAP: Dict[str, List[str]] = {
+    "ai": ["server room data center", "software engineer coding"],
+    "data center": ["data center server", "fiber optic cables"],
+    "playstation": ["video game controller", "gaming setup"],
+    "sony": ["gaming console controller", "modern electronics"],
+    "ev": ["electric car charging", "modern electric vehicle"],
+    "electric": ["electric car charging", "solar power grid"],
+    "gold": ["gold bullion", "financial trading"],
+    "silver": ["gold bullion", "precious metal"],
+    "debt": ["financial trading", "city financial district"],
+    "china": ["shanghai skyline", "factory manufacturing"],
+    "chinese": ["shanghai skyline", "industrial factory"],
+    "cybersecurity": ["cybersecurity code", "server room"],
+    "court": ["courthouse", "legal documents"],
+    "meta": ["smartphone social media", "tech office"],
+    "airport": ["airport terminal", "airplane runway"],
+}
 
 GEO_COORDS: Dict[str, Tuple[float, float, str]] = {
     "indonesia": (-2.5, 118.0, "Indonesia"),
@@ -51,14 +73,15 @@ def detect_geo_location(title: str, text: str) -> Optional[Tuple[float, float, s
 
 
 def build_pixabay_queries(article: Dict[str, Any]) -> List[str]:
-    """Build 4 concrete visual search queries from article title & category."""
-    title = str(article.get("title") or "")
+    """Build 5 concrete visual search queries using Entity-to-Visual dictionary + category fallbacks."""
+    title = str(article.get("title") or "").lower()
     cat = str(article.get("category") or "world").lower()
-    words = [w for w in re.findall(r"[A-Za-z0-9]+", title) if len(w) > 3 and w.lower() not in {"with", "from", "that", "this", "over", "into", "after", "more", "than", "says", "amid"}]
     queries: List[str] = []
-    if len(words) >= 2:
-        queries.append(" ".join(words[:3]))
-        queries.append(" ".join(words[-2:]))
+    for ent, qlist in ENTITY_VISUAL_MAP.items():
+        if re.search(rf"\b{re.escape(ent)}\b", title):
+            for q in qlist:
+                if q not in queries:
+                    queries.append(q)
     for q in CATEGORY_FALLBACK_QUERIES.get(cat, CATEGORY_FALLBACK_QUERIES["world"]):
         if q not in queries:
             queries.append(q)

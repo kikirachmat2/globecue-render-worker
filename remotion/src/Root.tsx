@@ -5,19 +5,18 @@ import { CoverV3Composition } from "./CoverV3Composition";
 import { ReelV3Props } from "./types";
 
 const defaultProps: ReelV3Props = {
-  title: "Editorial Prototype",
-  category: "tech",
-  sourceName: "GlobeCue",
+  title: "Chinese Factories Borrow Billions for AI Data Centers",
+  sourceLine: "REUTERS • 29 DEC 2026",
   totalFrames: 180,
   fps: 30,
   audioSrc: "",
+  stampEndFrame: 180,
   beats: [
     {
       id: "b1",
-      visualType: "newspaper_hook",
-      theme: "dark",
-      narration: "Editorial prototype.",
-      headline: "Editorial Prototype",
+      kind: "photo",
+      src: "",
+      narration: "Chinese factories are borrowing billions fast.",
       startFrame: 0,
       durationInFrames: 180,
     },
