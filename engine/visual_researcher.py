@@ -175,7 +175,7 @@ def download_and_prepare_clip(url: str, raw_mp4: Path, out_mp4: Path, target_w: 
         vf = (
             f"scale={target_w}:{target_h}:force_original_aspect_ratio=increase,"
             f"crop={target_w}:{target_h},"
-            f"eq=brightness=0.03:contrast=1.06:saturation=1.05,"
+            f"eq=brightness=0.08:contrast=1.05:saturation=1.08,"
             f"fps=30"
         )
         subprocess.run(

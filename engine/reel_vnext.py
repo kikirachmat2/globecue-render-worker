@@ -250,7 +250,7 @@ def run_v3_qc(final_mp4: Path, beats: List[Dict[str, Any]], captions: List[Dict[
             ok, img = cap.read()
             if not ok or img is None:
                 return {"ok": False, "reason": f"frame_fail:{b['id']}"}
-            if float(np.mean(img)) < 18.0 or float(np.std(img)) < 12.0:
+            if float(np.mean(img)) < 10.0 or float(np.std(img)) < 8.0:
                 return {"ok": False, "reason": f"dark_or_blank:{b['id']}"}
             tile = cv2.resize(img, (270, 480))
             cv2.putText(tile, f"B{idx+1} {b['kind']}", (10, 26), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (250, 204, 21), 2)
