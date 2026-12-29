@@ -38,7 +38,7 @@ concurrency:
 jobs:
   render-reel:
     runs-on: ubuntu-latest
-    timeout-minutes: 22
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
@@ -140,14 +140,16 @@ jobs:
           REEL_LOW_RAM_720P: "0"
           REEL_FFMPEG_PRESET: "veryfast"
           REEL_SKIP_YOUTUBE: "1"
-          REEL_MAX_VIDEO_BEATS: "6"
-          REEL_MIN_VIDEO_BEATS: "4"
+          REEL_MAX_VIDEO_BEATS: "4"
+          REEL_MIN_VIDEO_BEATS: "2"
           REEL_MIN_REAL_VIDEO_BEATS: "0"
-          REEL_MAX_PIXABAY_BEATS: "6"
+          REEL_MAX_PIXABAY_BEATS: "14"
           REEL_MAX_VIDEO_REUSE: "2"
-          REEL_MAX_PHOTO_BEATS: "9"
+          REEL_MAX_PHOTO_BEATS: "12"
           REEL_PRE_HEAL_ROUNDS: "0"
-          REEL_PRE_VISION: "1"
+          REEL_PRE_VISION: "0"
+          REEL_ZURA_FLOOR: "74"
+          REEL_REMOTION_CONCURRENCY: "2"
           REEL_VAULT_BUDGET_MIN: "15"
           REEL_PIPELINE_DEADLINE_SEC: "900"
           REEL_VAULT_TG_NOTIFY: "0"

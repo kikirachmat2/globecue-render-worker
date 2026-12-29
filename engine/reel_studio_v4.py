@@ -237,7 +237,7 @@ def _call_gemini_json(prompt: str, inline_parts: Optional[List[Dict[str, Any]]] 
         for model in ("gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-flash-lite-latest", "gemini-3-flash-preview"):
             if (key, model) not in attempts:
                 attempts.append((key, model))
-    req_timeout = 15 if inline_parts else 12
+    req_timeout = 35 if inline_parts else 20
     for key, model in attempts:
         if _GEMINI_COOLDOWN.get((key, model), 0.0) > now_ts:
             continue
@@ -248,6 +248,14 @@ def _call_gemini_json(prompt: str, inline_parts: Optional[List[Dict[str, Any]]] 
                 json=payload,
                 timeout=req_timeout,
             )
+            if inline_parts and r.status_code in (429, 503):
+                time.sleep(random.uniform(1.8, 3.5))
+                r = requests.post(
+                    f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+                    headers={"Content-Type": "application/json", "x-goog-api-key": key},
+                    json=payload,
+                    timeout=req_timeout,
+                )
             if inline_parts and r.status_code != 200:
                 logger.warning("VISION_HTTP provider=gemini model=%s status=%s body=%s", model, r.status_code, (r.text or "")[:120])
             if r.status_code == 429:
@@ -1896,7 +1904,7 @@ def vision_tournament_pick(
         "(3) watermark, stock template, 3D CGI clipart, split-screen thumbnail, flyer, or heavy baked-in text.\n"
         'Return ONLY JSON: {"ranked": [{"index": <1..6>, "score": <0.0..10.0>, "matches_narration": true, "crop_safe_9x16": true, "issue": "short"}], "reason": "short"}'
     )
-    res = (_call_gemini_json(prompt, inline_parts=[{"inline_data": {"mime_type": "image/jpeg", "data": b64}}]) or _call_groq_vision_json(prompt, [b64]) or _call_openrouter_vision_json(prompt, [b64])) if os.getenv("REEL_PRE_VISION", "1") == "1" else None
+    res = (_call_gemini_json(prompt, inline_parts=[{"inline_data": {"mime_type": "image/jpeg", "data": b64}}]) or _call_groq_vision_json(prompt, [b64]) or _call_openrouter_vision_json(prompt, [b64])) if os.getenv("REEL_PRE_VISION", "0") == "1" else None
     if not res:
         scored: List[Tuple[int, float, bytes, Dict[str, Any]]] = []
         for idx, (b, m) in enumerate(cands):
@@ -2459,7 +2467,7 @@ def _download_and_verify_video(
             "(3) sticky-note wall, 3D CGI animation, toy figurines, blank screen, text-only intro, or large burned-in subtitle banners.\n"
             'Return ONLY JSON: {"approved": true, "visual_matches_narration": true, "crop_safe_9x16": true, "score": <0..10>, "reason": "short"}'
         )
-        vres = (_call_gemini_json(vprompt, inline_parts=[{"inline_data": {"mime_type": "image/jpeg", "data": b64}}]) or _call_groq_vision_json(vprompt, [b64]) or _call_openrouter_vision_json(vprompt, [b64])) if os.getenv("REEL_PRE_VISION", "1") == "1" else {"approved": True, "visual_matches_narration": True, "crop_safe_9x16": True, "score": 8.0, "reason": "opencv_crop_safe"}
+        vres = (_call_gemini_json(vprompt, inline_parts=[{"inline_data": {"mime_type": "image/jpeg", "data": b64}}]) or _call_groq_vision_json(vprompt, [b64]) or _call_openrouter_vision_json(vprompt, [b64])) if os.getenv("REEL_PRE_VISION", "0") == "1" else {"approved": True, "visual_matches_narration": True, "crop_safe_9x16": True, "score": 8.0, "reason": "opencv_crop_safe"}
         if vres is None:
             raw_mp4.unlink(missing_ok=True)
             return None
@@ -2774,8 +2782,8 @@ def source_and_verify_media_v4(
         )
         picked_ok = False
 
-        max_vids = int(os.getenv("REEL_MAX_VIDEO_BEATS", "2" if os.getenv("REEL_LOW_RAM_720P", "1") == "1" else "10"))
-        max_px = int(os.getenv("REEL_MAX_PIXABAY_BEATS", "2"))
+        max_vids = int(os.getenv("REEL_MAX_VIDEO_BEATS", "4"))
+        max_px = int(os.getenv("REEL_MAX_PIXABAY_BEATS", "14"))
         cur_vids = sum(1 for bx in beats if bx.get("visualType") == "video")
         if role in ("real_news_video", "broll_video") and (is_sot or cur_vids < max_vids):
             vid_passes = [(query, broll_q)]
@@ -2921,7 +2929,7 @@ def source_and_verify_media_v4(
             (j, db)
             for j, db in enumerate(beats)
             if "cover.jpg" not in str(db.get("mediaUrl") or "")
-            and not (px_cur >= int(os.getenv("REEL_MAX_PIXABAY_BEATS", "6")) and "pixabay" in str(db.get("courtesy") or "").lower())
+            and not (px_cur >= int(os.getenv("REEL_MAX_PIXABAY_BEATS", "14")) and "pixabay" in str(db.get("courtesy") or "").lower())
             and db.get("mediaUrl")
             and abs(j - i) > 1
             and str(db.get("mediaUrl")) not in adj_urls
@@ -3058,9 +3066,28 @@ def master_audio_v4(
 _REMOTION_BUNDLE_DIR: Optional[Path] = None
 
 
+def _link_bundle_job_assets(bundle_dir: Path) -> None:
+    JOB_ASSETS_ROOT.mkdir(parents=True, exist_ok=True)
+    pub_dir = bundle_dir / "public"
+    pub_dir.mkdir(parents=True, exist_ok=True)
+    dst = pub_dir / "job_assets"
+    src_resolved = JOB_ASSETS_ROOT.resolve()
+    try:
+        if dst.is_symlink() and dst.resolve() == src_resolved:
+            return
+        if dst.is_symlink() or dst.is_file():
+            dst.unlink()
+        elif dst.exists():
+            shutil.rmtree(dst)
+        os.symlink(str(src_resolved), str(dst))
+    except OSError as exc:
+        logger.warning("Remotion bundle job_assets symlink failed: %s", exc)
+
+
 def _ensure_remotion_bundle() -> str:
     global _REMOTION_BUNDLE_DIR
     if _REMOTION_BUNDLE_DIR and (_REMOTION_BUNDLE_DIR / "index.html").exists():
+        _link_bundle_job_assets(_REMOTION_BUNDLE_DIR)
         return str(_REMOTION_BUNDLE_DIR)
     target = Path("/tmp/remotion_bundle")
     try:
@@ -3069,6 +3096,7 @@ def _ensure_remotion_bundle() -> str:
             cwd=str(REMOTION_DIR), timeout=180, check=True,
         )
         if (target / "index.html").exists():
+            _link_bundle_job_assets(target)
             _REMOTION_BUNDLE_DIR = target
             return str(target)
     except Exception as exc:
@@ -3080,10 +3108,11 @@ def render_remotion(comp_id: str, props: Dict[str, Any], out_path: Path, is_stil
     props_file = out_path.with_suffix(".props.json")
     props_file.write_text(json.dumps(props, ensure_ascii=True), encoding="utf-8")
     entry = _ensure_remotion_bundle()
+    conc = os.getenv("REEL_REMOTION_CONCURRENCY", "2").strip() or "2"
     if is_still:
-        cmd = ["npx", "remotion", "still", entry, comp_id, str(out_path), f"--props={props_file}", "--gl=angle"]
+        cmd = ["npx", "remotion", "still", entry, comp_id, str(out_path), f"--props={props_file}"]
     else:
-        cmd = ["npx", "remotion", "render", entry, comp_id, str(out_path), f"--props={props_file}", "--concurrency=50%", "--image-format=jpeg", "--jpeg-quality=92", "--crf=18", "--pixel-format=yuv420p", "--gl=angle"]
+        cmd = ["npx", "remotion", "render", entry, comp_id, str(out_path), f"--props={props_file}", f"--concurrency={conc}", "--image-format=jpeg", "--jpeg-quality=92", "--crf=18", "--pixel-format=yuv420p"]
     mac_chrome = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
     if mac_chrome.exists():
         cmd.append(f"--browser-executable={mac_chrome}")
@@ -3374,10 +3403,10 @@ def zura_supreme_verdict_v4(dossier: Dict[str, Any], grid1: Path, grid2: Path, c
     min_b = float(pa.get("min_beat_score") or 0.0)
 
     low_720 = os.getenv("REEL_LOW_RAM_720P", "1") == "1"
-    _min_vb = int(os.getenv("REEL_MIN_VIDEO_BEATS", "2" if low_720 else "6"))
-    _min_real_vb = int(os.getenv("REEL_MIN_REAL_VIDEO_BEATS", "0" if low_720 else "4"))
-    _max_px = int(os.getenv("REEL_MAX_PIXABAY_BEATS", "2"))
-    _max_photos = int(os.getenv("REEL_MAX_PHOTO_BEATS", "11" if low_720 else "6"))
+    _min_vb = int(os.getenv("REEL_MIN_VIDEO_BEATS", "2"))
+    _min_real_vb = int(os.getenv("REEL_MIN_REAL_VIDEO_BEATS", "0"))
+    _max_px = int(os.getenv("REEL_MAX_PIXABAY_BEATS", "14"))
+    _max_photos = int(os.getenv("REEL_MAX_PHOTO_BEATS", "12"))
     _px_tot = int(stats.get("pixabay_total_beats", stats.get("pixabay_beats", 0)))
     _real_vb = int(stats.get("real_video_beats", stats.get("video_beats", 0)))
     _photo_tot = int(stats.get("photo_beats", 0))
@@ -3463,7 +3492,7 @@ def zura_supreme_verdict_v4(dossier: Dict[str, Any], grid1: Path, grid2: Path, c
         "7. viral_watchtime_and_share_pull (0-10): Replay/comment/share impulse for cold audiences.\n"
         "8. follower_conversion_pull (0-15): Sharp authority/takeaway + debate closing that makes viewers follow @globecue.\n"
         "ANTI-SLOP & IG 2026 CHECK: Penalize em-dashes, 'Not just X, it's Y', 'The result?', 'Why does this matter?', mic-drop closers; reward 3s scroll-stop hook + 1 DM-shareable insight.\n"
-        "Set will_attract_viewers_and_followers=true ONLY if hook>=10, follow>=10, footage>=10, zura_score>=72, and hard_ok/media gates justify real organic reach.\n"
+        "Set will_attract_viewers_and_followers=true ONLY if hook>=10, follow>=10, footage>=10, zura_score>=74, and hard_ok/media gates justify real organic reach.\n"
         'Return ONLY JSON: {"verdict": "APPROVE_PUBLISH | REJECT_TO_COVER_ONLY", "zura_score": <0..100>, "will_attract_viewers_and_followers": true, "dimensions": {"scroll_stop_hook": <0..15>, "script_retention_and_pacing": <0..15>, "footage_authenticity_and_relevance": <0..15>, "visual_frame_and_composition": <0..10>, "motion_and_effects_craft": <0..10>, "subtitle_and_typography": <0..10>, "viral_watchtime_and_share_pull": <0..10>, "follower_conversion_pull": <0..15>}, "growth_verdict_summary": "...", "hook_audit": "...", "subtitle_audit": "...", "footage_audit": "...", "effects_audit": "...", "top_fix_if_rejected": "...", "reasoning": "...", "lessons_for_memory": ["..."]}'
     )
 
@@ -3554,7 +3583,7 @@ def zura_supreme_verdict_v4(dossier: Dict[str, Any], grid1: Path, grid2: Path, c
         strict_dims_ok = min_dim >= 14
         floor_dims_ok = min_dim >= int(os.getenv("REEL_DIM_FLOOR", "13"))
 
-    zura_floor = int(os.getenv("REEL_ZURA_FLOOR", "72"))
+    zura_floor = int(os.getenv("REEL_ZURA_FLOOR", "74"))
     will_grow = bool(res.get("will_attract_viewers_and_followers")) or (score >= zura_floor and floor_dims_ok and hard_ok)
     res["will_attract_viewers_and_followers"] = will_grow
 
@@ -3606,7 +3635,6 @@ def zura_supreme_verdict_v4(dossier: Dict[str, Any], grid1: Path, grid2: Path, c
         floor_failed.append(f"whisper_match={qa.get('whisper_match_ratio')}<0.70")
     if float((qa.get("ratio_check") or {}).get("av_duration_drift_sec", 0.0)) > 0.50:
         floor_failed.append("av_drift>0.50")
-    zura_floor = int(os.getenv("REEL_ZURA_FLOOR", "72"))
     if score < zura_floor or not floor_dims_ok:
         floor_failed.append(f"zura={score}/hook={hook_pts}/follow={follow_pts}")
     if not will_grow:
@@ -3910,7 +3938,7 @@ def run_v4_pipeline(slug: Optional[str], out_dir: Path, publish: bool = False, f
         if not post_bad or (time.time() - t_pipe_start) >= (_deadline_s * 0.55):
             break
         logger.info("POST_RENDER_REVISION_R%d: healing %d failing beats %s", post_rnd, len(post_bad), [i + 1 for i in post_bad])
-        _min_vb_keep = max(6, int(os.getenv("REEL_MIN_VIDEO_BEATS", "6")))
+        _min_vb_keep = max(2, int(os.getenv("REEL_MIN_VIDEO_BEATS", "2")))
         for i in post_bad:
             vid_cnt = sum(1 for bx in beats if bx.get("visualType") == "video")
             tobj = str(beats[i].get("targetObject") or "").strip()
@@ -4306,11 +4334,13 @@ def run_vault_fill(out_dir: Path, target_stock: int = 3, max_attempts: int = 1, 
     prev_feedback = ""
     pending_revs = get_pending_revisions(vault)
 
+    _mslot_raw = os.getenv("REEL_MATRIX_SLOT", "").strip()
+    _mslot = int(_mslot_raw) if _mslot_raw.isdigit() else 0
     for n in range(1, max_attempts + 1):
         if (time.time() - t_start) > budget_s and attempts:
             break
         rev_slug = None
-        if n == 1 and pending_revs and not prev_feedback:
+        if n == 1 and _mslot == 0 and pending_revs and not prev_feedback:
             rev_item = pending_revs[0]
             rev_slug = str(rev_item.get("slug") or "") or None
             prev_feedback = "Revision needed: " + "; ".join(rev_item.get("triage_reasons") or [])[:180]

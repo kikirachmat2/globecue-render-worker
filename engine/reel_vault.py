@@ -89,6 +89,7 @@ def _merge_vault_state(remote: Dict[str, Any], local: Dict[str, Any]) -> Dict[st
     pub_hashes = list(dict.fromkeys([str(x) for x in (remote.get("published_hashes") or [])] + [str(x) for x in (local.get("published_hashes") or [])]))
     pub_media = list(dict.fromkeys([str(x) for x in (remote.get("published_media_sha256") or [])] + [str(x) for x in (local.get("published_media_sha256") or [])]))
     pub_slug_set = {s.lower() for s in pub_slugs}
+    _STATUS_RANK = {"PUBLISHED": 4, "READY": 3, "NEEDS_REVISION": 2, "REJECTED": 1}
     items_by_slug: Dict[str, Dict[str, Any]] = {}
     for src_items in (remote.get("items") or [], local.get("items") or []):
         for it in src_items:
@@ -99,7 +100,17 @@ def _merge_vault_state(remote: Dict[str, Any], local: Dict[str, Any]) -> Dict[st
                 continue
             if sl in pub_slug_set and str(it.get("status") or "").upper() != "PUBLISHED":
                 continue
-            items_by_slug[sl] = it
+            cur = items_by_slug.get(sl)
+            if cur is None:
+                items_by_slug[sl] = it
+            else:
+                r_new = _STATUS_RANK.get(str(it.get("status") or "").upper(), 0)
+                r_cur = _STATUS_RANK.get(str(cur.get("status") or "").upper(), 0)
+                if r_new > r_cur or (
+                    r_new == r_cur
+                    and float(it.get("updated_at") or 0.0) >= float(cur.get("updated_at") or 0.0)
+                ):
+                    items_by_slug[sl] = it
     merged["published_slugs"] = pub_slugs
     merged["published_hashes"] = pub_hashes
     merged["published_media_sha256"] = pub_media
@@ -349,11 +360,11 @@ def deposit_reel_to_vault(
 
 
 def get_pending_revisions(vault: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """Return NEEDS_REVISION items eligible for retry (revision_count < 2)."""
+    """Return NEEDS_REVISION items eligible for retry (revision_count < 1)."""
     items = vault.get("items") or []
     revs = [
         it for it in items
-        if it.get("status") == "NEEDS_REVISION" and int(it.get("revision_count") or 0) < 2
+        if it.get("status") == "NEEDS_REVISION" and int(it.get("revision_count") or 0) < 1
     ]
     revs.sort(key=lambda it: (int(it.get("revision_count") or 0), -int(it.get("zura_score") or 0)))
     return revs
@@ -382,7 +393,7 @@ def record_triage_outcome(
     now_ts = time.time()
     if existing is not None:
         rev_cnt = int(existing.get("revision_count") or 0) + 1
-        final_st = "REJECTED" if (triage_status == "REJECTED" or rev_cnt >= 2) else "NEEDS_REVISION"
+        final_st = "REJECTED" if (triage_status == "REJECTED" or rev_cnt >= 1) else "NEEDS_REVISION"
         existing["status"] = final_st
         existing["triage_status"] = final_st
         existing["revision_count"] = rev_cnt
