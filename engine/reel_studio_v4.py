@@ -2230,10 +2230,20 @@ def _gather_video_candidates(query: str, broll_query: str, mood: str, role: str,
             except Exception:
                 pass
 
-    # Real-footage-first merge (Dailymotion + rfh + Wikimedia + Archive ahead of Pixabay)
+    # Clean-source-first merge: prioritize Pixabay/Wikimedia for B-roll or when YT skipped, and filter blocked authors
+    blocked_va = set(BLOCKED_VIDEO_AUTHORS) | set(_LEARNED_BAD_VIDEO_AUTHORS)
+    def _va_ok(item: Tuple[bytes, Dict[str, Any]]) -> bool:
+        m = item[1]
+        hay = f"{m.get('courtesy', '')} {m.get('author', '')} {m.get('title', '')}".lower()
+        return not any(b in hay for b in blocked_va)
+
+    if role == "broll_video" or os.getenv("REEL_SKIP_YOUTUBE", "0") == "1":
+        buckets = [px_cands[:4], wm_cands[:2], dm_cands[:2], rfh_cands[:2], serper_cands[:2], yt_cands[:2], ar_cands[:1]]
+    else:
+        buckets = [dm_cands[:2], rfh_cands[:2], serper_cands[:2], yt_cands[:2], px_cands[:3], wm_cands[:2], ar_cands[:1]]
+    buckets = [[c for c in bk if _va_ok(c)] for bk in buckets]
     merged: List[Tuple[bytes, Dict[str, Any]]] = []
-    buckets = [dm_cands[:2], rfh_cands[:2], serper_cands[:2], yt_cands[:2], px_cands[:3], wm_cands[:2], ar_cands[:1]]
-    for slot in range(3):
+    for slot in range(4):
         for bk in buckets:
             if slot < len(bk) and len(merged) < 6:
                 merged.append(bk[slot])
@@ -2893,7 +2903,7 @@ def source_and_verify_media_v4(
         for i, b in enumerate(beats):
             if _reused_cnt >= _max_reuse or sum(1 for x in beats if x.get("visualType") == "video") >= 5:
                 break
-            if b.get("visualType") == "video" or b.get("isSot"):
+            if b.get("visualType") in ("video", "graphic") or b.get("isSot"):
                 continue
             if b.get("mediaRole") not in ("real_news_video", "broll_video") and "cover.jpg" not in str(b.get("mediaUrl") or ""):
                 continue
@@ -3851,6 +3861,7 @@ def _convert_beat_to_graphic(beat: Dict[str, Any], art: Dict[str, Any]) -> None:
         words = [w for w in spoken.split() if w]
         title = " ".join(words[:6]).rstrip(".,;:")
     beat["visualType"] = "graphic"
+    beat["mediaRole"] = "graphic"
     beat["isGraphic"] = True
     beat["courtesy"] = "Graphic: GlobeCue"
     beat["mediaUrl"] = ""
@@ -4095,7 +4106,7 @@ def run_v4_pipeline(slug: Optional[str], out_dir: Path, publish: bool = False, f
         _vid_cur = sum(1 for bx in beats if bx.get("visualType") == "video")
         re_src_post: List[int] = []
         for i in post_bad:
-            if post_rnd == 2 and i in _cm_post and i > 0 and _gfx_cur < 5 and (beats[i].get("visualType") != "video" or _vid_cur > _min_vb_keep):
+            if post_rnd == 2 and i in _cm_post and i > 0 and _gfx_cur < 6 and (beats[i].get("visualType") != "video" or _vid_cur > _min_vb_keep):
                 if beats[i].get("visualType") == "video":
                     _vid_cur -= 1
                 _convert_beat_to_graphic(beats[i], art)

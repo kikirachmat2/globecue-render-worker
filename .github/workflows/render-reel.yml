@@ -38,7 +38,7 @@ concurrency:
 jobs:
   render-reel:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
@@ -151,7 +151,7 @@ jobs:
           REEL_BATCH_PRE_VISION: "1"
           REEL_ZURA_FLOOR: "74"
           REEL_REMOTION_CONCURRENCY: "2"
-          REEL_VAULT_BUDGET_MIN: "19"
+          REEL_VAULT_BUDGET_MIN: "26"
           REEL_PIPELINE_DEADLINE_SEC: "720"
           REEL_VAULT_TG_NOTIFY: "0"
           GITHUB_RUN_ID: ${{ github.run_id }}
