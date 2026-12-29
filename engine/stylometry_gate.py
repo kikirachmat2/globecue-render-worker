@@ -176,7 +176,8 @@ def evaluate_human_prose(
     if punct_hits:
         score -= min(25, 10 * len(punct_hits))
         defects.append(f"ai_punctuation:{''.join(punct_hits)}")
-    if profile in ("en_newsroom", "en_broadcast_reel") and sent_count >= 4 and cv < 0.25:
+    _cv_min = 0.16 if profile == "en_broadcast_reel" else 0.25
+    if profile in ("en_newsroom", "en_broadcast_reel") and sent_count >= 4 and cv < _cv_min:
         score -= 18
         defects.append(f"low_burstiness_cv:{cv}")
     if profile == "en_newsroom" and len(words) >= 120 and mattr < 0.58:
