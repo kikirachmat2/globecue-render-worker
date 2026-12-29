@@ -123,22 +123,22 @@ def build_editorial_beats(article: Dict[str, Any], clip_rels: List[str], hero_re
     src_name = _clean_text(str(sources[0].get("name") or "GlobeCue")) if isinstance(sources, list) and sources and isinstance(sources[0], dict) else "GlobeCue"
     geo = detect_geo_location(title, " ".join(sents[:4]))
 
-    stat_match = re.search(r"(\$?\d[\d,\.]*\s?(?:%|billion|million|miles|km|GW)?)", " ".join(narrations), re.IGNORECASE)
-    stat_val = stat_match.group(1).strip() if stat_match else "2026"
+    stat_match = re.search(r"(\$\d[\d,\.]*\s?(?:billion|million|trillion)?|\d+(?:\.\d+)?%|\d[\d,\.]*\s?(?:billion|million|miles|km|GW))", " ".join(narrations), re.IGNORECASE)
+    stat_val = stat_match.group(1).strip() if stat_match else "AI POLICY"
     highlight_words = " ".join(title.split()[:3])
 
     def _clip(i: int) -> str:
         return clip_rels[i % len(clip_rels)]
 
     specs = [
-        ("newspaper_hook", "light", {"headline": title, "highlightPhrase": highlight_words, "kicker": cat.upper(), "sourceTag": f"Source: {src_name}", "imageSrc": hero_rel}),
+        ("newspaper_hook", "dark", {"headline": title, "highlightPhrase": highlight_words, "kicker": cat.upper(), "sourceTag": f"Source: {src_name}", "imageSrc": hero_rel}),
         ("broll_full", "dark", {"videoSrc": _clip(0), "kicker": cat.upper()}),
         ("split_editorial", "dark", {"imageSrc": hero_rel, "videoSrc": _clip(1), "kicker": "THE CONTEXT"}),
         ("map_zoom" if geo else "broll_full", "light" if geo else "dark", {"lat": geo[0], "lon": geo[1], "placeLabel": geo[2]} if geo else {"videoSrc": _clip(2)}),
         ("broll_full", "dark", {"videoSrc": _clip(2)}),
-        ("data_overlay", "dark", {"videoSrc": _clip(3), "statValue": stat_val, "statLabel": narrations[5][:72], "kicker": "KEY FIGURE"}),
+        ("data_overlay", "dark", {"videoSrc": _clip(3), "statValue": stat_val, "statLabel": _clean_text(narrations[5])[:82].rsplit(" ", 1)[0] + ".", "kicker": "KEY FIGURE"}),
         ("broll_full", "dark", {"videoSrc": _clip(4 % len(clip_rels))}),
-        ("paper_quote", "light", {"videoSrc": _clip(1), "headline": narrations[7], "highlightPhrase": " ".join(narrations[7].split()[:3]), "kicker": "THE EVIDENCE", "sourceTag": src_name}),
+        ("paper_quote", "dark", {"videoSrc": _clip(1), "headline": narrations[7], "highlightPhrase": " ".join(narrations[7].split()[:3]), "kicker": "THE EVIDENCE", "sourceTag": src_name}),
         ("broll_full", "dark", {"videoSrc": _clip(5 % len(clip_rels))}),
         ("closing_broll", "dark", {"videoSrc": _clip(0), "kicker": "GLOBECUE.TECH"}),
     ]

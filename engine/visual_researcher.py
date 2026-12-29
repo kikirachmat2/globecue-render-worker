@@ -12,7 +12,7 @@ import requests
 from PIL import Image
 
 BROWSER_UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-BAD_TAGS = {"cartoon", "animation", "3d render", "green screen", "chroma", "abstract background", "fractal"}
+BAD_TAGS = {"cartoon", "animation", "3d render", "green screen", "chroma", "abstract background", "fractal", "blinds", "curtain", "shutter", "window"}
 
 GEO_COORDS: Dict[str, Tuple[float, float, str]] = {
     "indonesia": (-2.5, 118.0, "Indonesia"),
