@@ -3043,6 +3043,44 @@ def _measure_beat_motion_scores(mp4_path: Path, beats: List[Dict[str, Any]]) -> 
     return scores, frozen
 
 
+def local_visual_qc(mp4_path: Path, beats: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Zero-LLM visual QC (OpenCV): blur, dark/washed, blank frames per beat. Never hits any API quota."""
+    res: Dict[str, Any] = {"ok": True, "blurry_beats": [], "dark_beats": [], "blank_beats": [], "sharpness": [], "checked": 0}
+    cap = cv2.VideoCapture(str(mp4_path))
+    if not cap.isOpened():
+        res["ok"] = False
+        res["error"] = "cannot_open_video"
+        return res
+    try:
+        for i, b in enumerate(beats):
+            st = float(b.get("startSec") or 0.0)
+            en = float(b.get("endSec") or (st + 3.0))
+            cap.set(cv2.CAP_PROP_POS_MSEC, max(0.0, st + (en - st) * 0.5) * 1000.0)
+            ok_f, fr = cap.read()
+            if not ok_f or fr is None or fr.size == 0:
+                res["blank_beats"].append(i + 1)
+                continue
+            h, w = fr.shape[:2]
+            crop = fr[int(h * 0.15):int(h * 0.70), int(w * 0.05):int(w * 0.95)]
+            gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+            gray = cv2.resize(gray, (540, 540))
+            sharp = float(cv2.Laplacian(gray, cv2.CV_64F).var())
+            mean_v = float(gray.mean())
+            std_v = float(gray.std())
+            res["sharpness"].append(round(sharp, 1))
+            res["checked"] += 1
+            if std_v < 12.0:
+                res["blank_beats"].append(i + 1)
+            elif mean_v < 25.0 or mean_v > 238.0:
+                res["dark_beats"].append(i + 1)
+            if sharp < 25.0:
+                res["blurry_beats"].append(i + 1)
+    finally:
+        cap.release()
+    res["ok"] = bool(res["checked"] > 0 and not res["blank_beats"] and not res["dark_beats"] and len(res["blurry_beats"]) <= 3)
+    return res
+
+
 def audit_per_beat_and_audio(
     mp4_path: Path,
     grid1: Path,
@@ -3189,6 +3227,7 @@ def audit_per_beat_and_audio(
         "subtitle_word_coverage": sub_cov,
         "max_subtitle_chunk_words": max_chunk_words,
         "per_beat_audit": vis_audit,
+        "local_visual_qc": local_visual_qc(mp4_path, beats),
     }
 
 
@@ -3300,6 +3339,9 @@ def zura_supreme_verdict_v4(dossier: Dict[str, Any], grid1: Path, grid2: Path, c
             logger.warning("VISION_AUDIT_DEGRADED: beat_scores empty; deterministic gates passed.")
         else:
             failed_gates.append(f"beat_scores=avg:{avg_b}/min:{min_b}")
+    _lvq = qa.get("local_visual_qc") or {}
+    if _lvq and not _lvq.get("ok", True):
+        failed_gates.append(f"local_visual_qc=blank:{_lvq.get('blank_beats')}/dark:{_lvq.get('dark_beats')}/blurry:{_lvq.get('blurry_beats')}")
     stylo = dossier.get("stylometry_report") or {}
     if stylo:
         h_score = int(stylo.get("human_score", 100))
