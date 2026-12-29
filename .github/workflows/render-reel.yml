@@ -43,7 +43,6 @@ jobs:
       fail-fast: false
       matrix:
         slot: [0, 1, 2]
-    if: github.event.inputs.mode != 'single_slug' || matrix.slot == 0
     steps:
       - uses: actions/checkout@v4
 
