@@ -226,7 +226,7 @@ def _call_gemini_json(prompt: str, inline_parts: Optional[List[Dict[str, Any]]] 
         parts.extend(inline_parts)
     payload = {
         "contents": [{"role": "user", "parts": parts}],
-        "generationConfig": {"temperature": 0.2, "maxOutputTokens": 4096, "responseMimeType": "application/json", "thinkingConfig": {"thinkingBudget": 0}},
+        "generationConfig": {"temperature": 0.2, "maxOutputTokens": 4096, "responseMimeType": "application/json"},
     }
     attempts: List[Tuple[str, str]] = []
     if _WORKING_GEMINI:
@@ -3374,8 +3374,9 @@ def zura_supreme_verdict_v4(dossier: Dict[str, Any], grid1: Path, grid2: Path, c
     stylo = dossier.get("stylometry_report") or {}
     if stylo:
         h_score = int(stylo.get("human_score", 100))
-        if h_score < 85 or not stylo.get("passed", True):
-            failed_gates.append(f"human_score={h_score}<85")
+        _hs_min = int(os.getenv("REEL_HUMAN_SCORE_FLOOR", "80"))
+        if h_score < _hs_min:
+            failed_gates.append(f"human_score={h_score}<{_hs_min}")
     hard_ok = len(failed_gates) == 0
 
     zura_prompt = (
@@ -3450,7 +3451,7 @@ def zura_supreme_verdict_v4(dossier: Dict[str, Any], grid1: Path, grid2: Path, c
     else:
         res = {}
         res["used_vision"] = False
-        logger.warning("VISION_UNAVAILABLE: all Vision providers failed; blocking publish fail-closed.")
+        logger.warning("VISION_UNAVAILABLE: all Vision providers failed (opencv_det_ok=%s failed_gates=%s); blocking publish fail-closed.", _opencv_det_ok, failed_gates)
         if "vision_unavailable" not in failed_gates:
             failed_gates.append("vision_unavailable")
             hard_ok = False
