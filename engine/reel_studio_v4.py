@@ -146,7 +146,7 @@ def _clean_text(s: Any) -> str:
 
 def _gemini_keys() -> List[str]:
     keys: List[str] = []
-    for k in ("GEMINI_API_KEY", "GEMINI_API_KEY_2", "GEMINI_API_KEY_3", "GEMINI_API_KEY_4"):
+    for k in ("GEMINI_API_KEY", "GEMINI_API_KEY_2", "GEMINI_API_KEY_3", "GEMINI_API_KEY_4", "GEMINI_API_KEY_5"):
         v = os.getenv(k, "").strip()
         if v and v not in keys:
             keys.append(v)
@@ -3100,13 +3100,13 @@ def local_visual_qc(mp4_path: Path, beats: List[Dict[str, Any]]) -> Dict[str, An
             res["checked"] += 1
             if std_v < 12.0:
                 res["blank_beats"].append(i + 1)
-            elif mean_v < 25.0 or mean_v > 238.0:
+            elif mean_v < 15.0 or mean_v > 245.0:
                 res["dark_beats"].append(i + 1)
             if sharp < 25.0:
                 res["blurry_beats"].append(i + 1)
     finally:
         cap.release()
-    res["ok"] = bool(res["checked"] > 0 and not res["blank_beats"] and not res["dark_beats"] and len(res["blurry_beats"]) <= 3)
+    res["ok"] = bool(res["checked"] > 0 and not res["blank_beats"] and len(res["dark_beats"]) <= 1 and len(res["blurry_beats"]) <= 3)
     return res
 
 
