@@ -3917,7 +3917,7 @@ def _pre_render_batch_visual_gate(
     sheet = out_dir / "pre_render_sheet.jpg"
     if not _build_pre_render_contact_sheet(beats, sheet):
         return beats, {}
-    b64 = _encode_vision_jpeg_b64(sheet, max_dim=1024, quality=80)
+    b64 = _encode_vision_jpeg_b64(sheet)
     if not b64:
         return beats, {}
     beat_lines = "\n".join(
