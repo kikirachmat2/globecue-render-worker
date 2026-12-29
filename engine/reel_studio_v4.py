@@ -146,7 +146,9 @@ def _clean_text(s: Any) -> str:
 
 def _gemini_keys() -> List[str]:
     keys: List[str] = []
-    for k in ("GEMINI_API_KEY", "GEMINI_API_KEY_5", "GEMINI_API_KEY_2", "GEMINI_API_KEY_3", "GEMINI_API_KEY_4"):
+    _slot = int(os.getenv("REEL_MATRIX_SLOT", "0") or "0")
+    _top = ["GEMINI_API_KEY_5", "GEMINI_API_KEY"] if (_slot % 2 == 1) else ["GEMINI_API_KEY", "GEMINI_API_KEY_5"]
+    for k in (*_top, "GEMINI_API_KEY_2", "GEMINI_API_KEY_3", "GEMINI_API_KEY_4"):
         v = os.getenv(k, "").strip()
         if v and v not in keys:
             keys.append(v)
@@ -661,10 +663,12 @@ def select_best_daily_story(slug: Optional[str] = None, publish: bool = False, f
             pref_rank = {s: idx for idx, s in enumerate(pref)}
             rows.sort(key=lambda a: pref_rank.get(str(a.get("slug") or ""), 999))
 
-    picked = rows[0]
+    _mslot_raw = os.getenv("REEL_MATRIX_SLOT", "").strip()
+    _mslot_idx = int(_mslot_raw) if _mslot_raw.isdigit() else None
+    picked = rows[_mslot_idx % len(rows)] if (_mslot_idx is not None and not slug and len(rows) > 1) else rows[0]
     daily_segment = _pick_daily_segment(runs, override=segment)
     history_ctx = _fetch_history_on_this_day() if daily_segment == "HISTORY" else ""
-    if not slug and len(rows) > 1:
+    if not slug and len(rows) > 1 and _mslot_idx is None:
         cands = [{"idx": i, "title": _clean_text(a.get("title")), "category": a.get("category"), "published_at": a.get("published_at")} for i, a in enumerate(rows[:12])]
         seg_guidance = {
             "DAILY NEWS": "breaking/latest developments with broad mass appeal and real video footage.",
@@ -2213,7 +2217,7 @@ def _gather_video_candidates(query: str, broll_query: str, mood: str, role: str,
 
     # Real-footage-first merge (Dailymotion + rfh + Wikimedia + Archive ahead of Pixabay)
     merged: List[Tuple[bytes, Dict[str, Any]]] = []
-    buckets = [dm_cands[:2], rfh_cands[:2], wm_cands[:2], ar_cands[:2], serper_cands[:2], yt_cands[:2], px_cands[:2]]
+    buckets = [dm_cands[:2], rfh_cands[:2], serper_cands[:2], yt_cands[:2], px_cands[:3], wm_cands[:2], ar_cands[:1]]
     for slot in range(3):
         for bk in buckets:
             if slot < len(bk) and len(merged) < 6:
@@ -2780,8 +2784,8 @@ def source_and_verify_media_v4(
             for pass_q, pass_bq in vid_passes:
                 if picked_ok:
                     break
-                px_total = sum(1 for bx in beats if "pixabay" in str(bx.get("courtesy") or "").lower())
-                vcands = _gather_video_candidates(pass_q, pass_bq, mood, role, seen_vids, allow_pixabay=(px_total < max_px))
+                px_vid_total = sum(1 for bx in beats if bx.get("visualType") == "video" and "pixabay" in str(bx.get("courtesy") or "").lower())
+                vcands = _gather_video_candidates(pass_q, pass_bq, mood, role, seen_vids, allow_pixabay=(px_vid_total < max_px))
                 picks = vision_tournament_pick(vcands, headline, spoken, min_score=6.8, target_object=target_obj)
                 for _, meta, score in picks[:3]:
                     if is_sot and meta.get("kind") not in ("youtube", "dailymotion"):
@@ -2821,13 +2825,12 @@ def source_and_verify_media_v4(
                 continue
 
         if not picked_ok:
-            max_px = int(os.getenv("REEL_MAX_PIXABAY_BEATS", "2"))
-            px_total = sum(1 for bx in beats if "pixabay" in str(bx.get("courtesy") or "").lower())
-            pcands = _gather_photo_candidates(query, seen_hashes, broll_q, skip_story_pool=skip_story_pool, allow_pixabay=(px_total < max_px))
+            px_pho_total = sum(1 for bx in beats if bx.get("visualType") != "video" and "pixabay" in str(bx.get("courtesy") or "").lower())
+            pcands = _gather_photo_candidates(query, seen_hashes, broll_q, skip_story_pool=skip_story_pool, allow_pixabay=(px_pho_total < 2))
             picks = vision_tournament_pick(pcands, headline, spoken, min_score=7.2, target_object=target_obj)
             if not picks:
                 _subj_q = f"{target_obj or broll_q} photography".strip()
-                pcands2 = _gather_photo_candidates(_subj_q, seen_hashes, broll_q, skip_story_pool=True, allow_pixabay=(px_total < max_px))
+                pcands2 = _gather_photo_candidates(_subj_q, seen_hashes, broll_q, skip_story_pool=True, allow_pixabay=(px_pho_total < 2))
                 picks = vision_tournament_pick(pcands2, headline, spoken, min_score=6.5, target_object=target_obj)
             if picks:
                 img_b, meta, score = picks[0]
@@ -2866,6 +2869,43 @@ def source_and_verify_media_v4(
                 "preRenderScore": 6.5,
             })
 
+    # Cohesive non-adjacent B-Roll Video Reuse (up to REEL_MAX_VIDEO_REUSE cutaways)
+    _max_reuse = int(os.getenv("REEL_MAX_VIDEO_REUSE", "2"))
+    if sum(1 for x in beats if x.get("visualType") == "video") < 5 and _max_reuse > 0:
+        _reused_cnt = 0
+        _used_vid_donors = set()
+        _opp_mot = {"zoom_in": "zoom_out", "zoom_out": "zoom_in", "pan_left": "pan_right", "pan_right": "pan_left"}
+        for i, b in enumerate(beats):
+            if _reused_cnt >= _max_reuse or sum(1 for x in beats if x.get("visualType") == "video") >= 5:
+                break
+            if b.get("visualType") == "video" or b.get("isSot"):
+                continue
+            if b.get("mediaRole") not in ("real_news_video", "broll_video") and "cover.jpg" not in str(b.get("mediaUrl") or ""):
+                continue
+            _adj = {str(beats[k].get("mediaUrl") or "") for k in (i - 1, i + 1) if 0 <= k < len(beats)}
+            _vdonors = [
+                (j, db)
+                for j, db in enumerate(beats)
+                if db.get("visualType") == "video"
+                and float(db.get("preRenderScore") or 0.0) >= 7.5
+                and abs(j - i) >= 2
+                and str(db.get("mediaUrl") or "") not in _adj
+                and str(db.get("mediaUrl") or "") not in _used_vid_donors
+            ]
+            if _vdonors:
+                _vdonors.sort(key=lambda x: float(x[1].get("preRenderScore") or 0.0), reverse=True)
+                dj, donor = _vdonors[0]
+                fp = list(donor.get("focalPoint") or [50, 35])
+                fp[0] = min(75, max(25, int(fp[0]) + (10 if i % 2 == 0 else -10)))
+                for k in ("mediaUrl", "backdropUrl", "visualType", "courtesy", "naturalWidth", "naturalHeight", "orientation", "aspectRatio", "preRenderScore"):
+                    if k in donor:
+                        b[k] = donor[k]
+                b["focalPoint"] = fp
+                b["motion"] = _opp_mot.get(str(donor.get("motion") or "zoom_in"), "zoom_out")
+                _used_vid_donors.add(str(donor.get("mediaUrl") or ""))
+                _reused_cnt += 1
+                logger.info("COHESIVE_VIDEO_REUSE: beat=%d <- donor=%d", i + 1, dj + 1)
+
     # Rescue any remaining cover.jpg fallback beats using non-adjacent verified sibling visuals
     used_rescue_urls = set()
     for i, b in enumerate(beats):
@@ -2881,7 +2921,7 @@ def source_and_verify_media_v4(
             (j, db)
             for j, db in enumerate(beats)
             if "cover.jpg" not in str(db.get("mediaUrl") or "")
-            and not (px_cur >= 2 and "pixabay" in str(db.get("courtesy") or "").lower())
+            and not (px_cur >= int(os.getenv("REEL_MAX_PIXABAY_BEATS", "6")) and "pixabay" in str(db.get("courtesy") or "").lower())
             and db.get("mediaUrl")
             and abs(j - i) > 1
             and str(db.get("mediaUrl")) not in adj_urls
@@ -3416,7 +3456,7 @@ def zura_supreme_verdict_v4(dossier: Dict[str, Any], grid1: Path, grid2: Path, c
         "Score 8 weighted pillars (SUM = 100 pts max):\n"
         "1. scroll_stop_hook (0-15): First 3s cover + lower-third hook + opening spoken line tension/curiosity gap.\n"
         "2. script_retention_and_pacing (0-15): Open loops, escalation, natural human rhythm, zero dry summary fluff.\n"
-        "3. footage_authenticity_and_relevance (0-15): Strong broadcast mix (>=4 real news/editorial videos + smooth animated editorial photos), literal beat match, minimal stock.\n"
+        "3. footage_authenticity_and_relevance (0-15): Cohesive broadcast visual flow (>=4 relevant HD videos incl. up to 2 non-adjacent cutaway callbacks + sharp editorial photos), literal beat match.\n"
         "4. visual_frame_and_composition (0-10): Full-screen edge-to-edge 9:16, zero cropped heads/subjects, safe zones.\n"
         "5. motion_and_effects_craft (0-10): Dynamic real clips + smooth Ken Burns motion on photos, zero frozen slides.\n"
         "6. subtitle_and_typography (0-10): Crisp readable karaoke subtitles, clean publisher credits, high coverage.\n"
