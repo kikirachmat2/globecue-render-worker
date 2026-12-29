@@ -146,7 +146,7 @@ def _clean_text(s: Any) -> str:
 
 def _gemini_keys() -> List[str]:
     keys: List[str] = []
-    for k in ("GEMINI_API_KEY", "GEMINI_API_KEY_2", "GEMINI_API_KEY_3", "GEMINI_API_KEY_4", "GEMINI_API_KEY_5"):
+    for k in ("GEMINI_API_KEY", "GEMINI_API_KEY_5", "GEMINI_API_KEY_2", "GEMINI_API_KEY_3", "GEMINI_API_KEY_4"):
         v = os.getenv(k, "").strip()
         if v and v not in keys:
             keys.append(v)
@@ -1883,7 +1883,7 @@ def vision_tournament_pick(
         "(3) watermark, stock template, 3D CGI clipart, split-screen thumbnail, flyer, or heavy baked-in text.\n"
         'Return ONLY JSON: {"ranked": [{"index": <1..6>, "score": <0.0..10.0>, "matches_narration": true, "crop_safe_9x16": true, "issue": "short"}], "reason": "short"}'
     )
-    res = (_call_gemini_json(prompt, inline_parts=[{"inline_data": {"mime_type": "image/jpeg", "data": b64}}]) or _call_groq_vision_json(prompt, [b64]) or _call_openrouter_vision_json(prompt, [b64])) if os.getenv("REEL_PRE_VISION", "0") == "1" else None
+    res = (_call_gemini_json(prompt, inline_parts=[{"inline_data": {"mime_type": "image/jpeg", "data": b64}}]) or _call_groq_vision_json(prompt, [b64]) or _call_openrouter_vision_json(prompt, [b64])) if os.getenv("REEL_PRE_VISION", "1") == "1" else None
     if not res:
         scored: List[Tuple[int, float, bytes, Dict[str, Any]]] = []
         for idx, (b, m) in enumerate(cands):
@@ -2446,7 +2446,7 @@ def _download_and_verify_video(
             "(3) sticky-note wall, 3D CGI animation, toy figurines, blank screen, text-only intro, or large burned-in subtitle banners.\n"
             'Return ONLY JSON: {"approved": true, "visual_matches_narration": true, "crop_safe_9x16": true, "score": <0..10>, "reason": "short"}'
         )
-        vres = (_call_gemini_json(vprompt, inline_parts=[{"inline_data": {"mime_type": "image/jpeg", "data": b64}}]) or _call_groq_vision_json(vprompt, [b64]) or _call_openrouter_vision_json(vprompt, [b64])) if os.getenv("REEL_PRE_VISION", "0") == "1" else {"approved": True, "visual_matches_narration": True, "crop_safe_9x16": True, "score": 8.0, "reason": "opencv_crop_safe"}
+        vres = (_call_gemini_json(vprompt, inline_parts=[{"inline_data": {"mime_type": "image/jpeg", "data": b64}}]) or _call_groq_vision_json(vprompt, [b64]) or _call_openrouter_vision_json(vprompt, [b64])) if os.getenv("REEL_PRE_VISION", "1") == "1" else {"approved": True, "visual_matches_narration": True, "crop_safe_9x16": True, "score": 8.0, "reason": "opencv_crop_safe"}
         if vres is None:
             raw_mp4.unlink(missing_ok=True)
             return None
