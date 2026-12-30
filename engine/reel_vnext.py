@@ -321,7 +321,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 1
 
     articles = fetch_recent_articles(sb_url, sb_key, limit=25)
-    found = research_article_visuals(articles, serper_key, min_photos=6)
+    found = research_article_visuals(articles, serper_key, min_photos=2)
     if not found:
         print(json.dumps({"status": "NO_VISUALLY_READY_ARTICLE"}))
         return 1

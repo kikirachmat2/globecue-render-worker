@@ -47,6 +47,40 @@ def _serper_image_search(query: str, serper_key: str, num: int = 20) -> List[str
         return []
 
 
+def _wikimedia_image_search(query: str, limit: int = 12) -> List[str]:
+    """Free, keyless Wikimedia Commons real photo search fallback."""
+    try:
+        r = requests.get(
+            "https://commons.wikimedia.org/w/api.php",
+            params={
+                "action": "query",
+                "generator": "search",
+                "gsrsearch": f"{query} filetype:bitmap",
+                "gsrnamespace": "6",
+                "gsrlimit": str(limit),
+                "prop": "imageinfo",
+                "iiprop": "url|size",
+                "iiurlwidth": "1200",
+                "format": "json",
+            },
+            headers={"User-Agent": BROWSER_UA},
+            timeout=12,
+        )
+        if r.status_code != 200:
+            return []
+        pages = (r.json().get("query") or {}).get("pages") or {}
+        out: List[str] = []
+        for p in pages.values():
+            info = (p.get("imageinfo") or [{}])[0]
+            u = str(info.get("thumburl") or info.get("url") or "").strip()
+            w = int(info.get("thumbwidth") or info.get("width") or 0)
+            if u.startswith("https://") and (w == 0 or w >= 550):
+                out.append(u)
+        return out
+    except requests.RequestException:
+        return []
+
+
 def collect_article_photo_urls(article: Dict[str, Any], serper_key: str, target_count: int = 18) -> List[str]:
     """Collect hero + inline_image + Serper real news photos (zero stockshots)."""
     urls: List[str] = []
@@ -70,6 +104,11 @@ def collect_article_photo_urls(article: Dict[str, Any], serper_key: str, target_
                 _add(u)
                 if len(urls) >= target_count:
                     return urls
+    if title and len(urls) < 8:
+        for u in _wikimedia_image_search(" ".join(title.split()[:4]), limit=15):
+            _add(u)
+            if len(urls) >= target_count:
+                return urls
     return urls[:target_count]
 
 
