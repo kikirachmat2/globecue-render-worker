@@ -56,7 +56,16 @@ const BeatStage: React.FC<{ beat: BeatItem; isFirst: boolean }> = ({ beat, isFir
     <AbsoluteFill style={{ backgroundColor: "#0B0D12" }}>
       {framing === "cinematic_fit" && beat.src ? (
         <AbsoluteFill style={{ overflow: "hidden" }}>
-          {beat.kind === "photo" ? (
+          {beat.backdropSrc ? (
+            <Img
+              src={staticFile(beat.backdropSrc)}
+              style={{
+                width: "100%",
+                height: "100%",
+                objectFit: "cover",
+              }}
+            />
+          ) : beat.kind === "photo" ? (
             <Img
               src={staticFile(beat.src)}
               style={{
@@ -104,6 +113,7 @@ const BeatStage: React.FC<{ beat: BeatItem; isFirst: boolean }> = ({ beat, isFir
 
 export const ReelV3Composition: React.FC<ReelV3Props> = ({
   title,
+  stampTitle,
   sourceLine,
   audioSrc,
   stampStartFrame,
@@ -125,7 +135,7 @@ export const ReelV3Composition: React.FC<ReelV3Props> = ({
       ))}
       <GlobeCueLogo />
       <YellowStampLowerThird
-        title={title}
+        title={stampTitle || title}
         sourceLine={sourceLine}
         stampStartFrame={stampStartFrame}
         stampEndFrame={stampEndFrame}

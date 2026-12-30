@@ -1,4 +1,4 @@
-"""GlobeCue Yellow Stamp v2 — Semantic Vision Curation + Fail-Closed Zura Curator + Multi-Candidate Retry."""
+"""GlobeCue Yellow Stamp v2 — Footage-First + Storyboard-First Surgical Auto-Repair Pipeline."""
 
 from __future__ import annotations
 
@@ -24,8 +24,12 @@ if str(ROOT_DIR) not in sys.path:
 
 from engine.audio_studio import synthesize_editorial_audio  # noqa: E402
 from engine.llm_client import call_text_json, call_vision_json  # noqa: E402
-from engine.reel_queue import load_queue, make_title_hash, save_queue, sha256_file, upload_file  # noqa: E402
-from engine.visual_researcher import curate_and_match_visuals, harvest_3tier_candidates  # noqa: E402
+from engine.reel_queue import delete_objects, load_queue, make_title_hash, save_queue, sha256_file, upload_file  # noqa: E402
+from engine.visual_researcher import (  # noqa: E402
+    catalog_clean_candidates,
+    harvest_3tier_candidates,
+    prescan_articles_by_footage,
+)
 
 REMOTION_DIR = ROOT_DIR / "remotion"
 FPS = 30
@@ -52,7 +56,9 @@ def _jaccard(a: str, b: str) -> float:
 def _extract_sentences(article: Dict[str, Any]) -> List[str]:
     out: List[str] = []
     for raw in [article.get("standfirst") or ""] + [
-        b.get("text") or "" for b in (article.get("body_blocks") or []) if isinstance(b, dict) and b.get("type") in ("paragraph", "quote")
+        b.get("text") or ""
+        for b in (article.get("body_blocks") or [])
+        if isinstance(b, dict) and b.get("type") in ("paragraph", "quote")
     ]:
         for p in re.split(r"(?<=[.!?])\s+(?=[A-Z0-9])", _clean_text(str(raw))):
             p = p.strip()
@@ -61,50 +67,90 @@ def _extract_sentences(article: Dict[str, Any]) -> List[str]:
     return out
 
 
-def generate_script_with_intents(article: Dict[str, Any]) -> Tuple[Optional[List[Dict[str, Any]]], str]:
-    """1-Call Engaging Scriptwriter returning 8-9 non-repetitive beats + visual_intent."""
+def _remotion_entry_and_assets_root() -> Tuple[str, Path]:
+    if (REMOTION_DIR / "build" / "index.html").exists():
+        return "build", REMOTION_DIR / "build"
+    return "src/index.ts", REMOTION_DIR / "public"
+
+
+def write_footage_matched_script(
+    article: Dict[str, Any],
+    clean_candidates: List[Dict[str, Any]],
+) -> Tuple[Optional[Dict[str, Any]], str]:
+    """1-Call Footage-Driven Scriptwriter: writes 7-8 beats matched 1:1 to VERIFIED clean tiles + captions."""
     title = _clean_text(str(article.get("title") or ""))
     sents = _extract_sentences(article)
-    context = " ".join(sents[:8])[:1900]
+    facts_context = " ".join(sents[:10])[:2200]
+    tile_lines = "\n".join(
+        f"- tile_id={c['tile_id']} ({c['tier']}): {c.get('summary') or c['kind']}"
+        for c in clean_candidates
+    )
+
     prompt = (
         "You are a senior Vox / Morning Brew vertical video journalist.\n"
-        "Write an engaging 8-beat spoken script (105-125 words TOTAL, ~13-15 words per beat) for a 42-52s 9:16 news reel.\n"
-        "Rules:\n"
-        "- Beat 1: Sharp curiosity hook (no 'Did you know', no 'Breaking news').\n"
-        "- Beats 2-7: Concrete facts, numbers, and stakes. Every beat MUST add NEW info (zero repetition).\n"
-        "- Beat 8: Punchy closing question.\n"
-        "- NO em-dashes, NO AI clichés.\n"
-        "For each beat, also provide a 3-5 word concrete `visual_intent` describing what should be on screen.\n"
-        "Return ONLY JSON: {\"beats\": [{\"narration\": \"...\", \"visual_intent\": \"...\"}, ...]}\n\n"
-        f"HEADLINE: {title}\nFACTS: {context}"
+        "Write an engaging 7-to-8 beat spoken script (100-120 words TOTAL, ~13-15 words per beat) for a 42-50s 9:16 news reel.\n"
+        "CRITICAL RULES:\n"
+        "1. Strictly ground EVERY fact, number, and name in PROVIDED FACTS (zero hallucination).\n"
+        "2. Beat 1: Sharp curiosity hook (no 'Did you know', no 'Breaking news').\n"
+        "3. Beats 2-6/7: Concrete facts & stakes. Every beat MUST add NEW info (zero repetition).\n"
+        "4. Final beat: Punchy closing question.\n"
+        "5. NO em-dashes, NO AI clichés.\n"
+        "6. Match EACH beat to 1 UNIQUE `tile_id` from VERIFIED VISUALS below (prioritize T1-VID > T2-IMG > T3-PIX, NEVER reuse a tile_id) so narration matches what is on screen.\n"
+        "7. Also write `stamp_title` (6-9 words, max 52 chars) and short human-grade `captions` for instagram, facebook, threads, telegram.\n"
+        "Return ONLY JSON:\n"
+        "{\"stamp_title\": \"...\", \"beats\": [{\"narration\": \"...\", \"tile_id\": 1}], "
+        "\"captions\": {\"instagram\": \"...\", \"facebook\": \"...\", \"threads\": \"...\", \"telegram\": \"...\"}}\n\n"
+        f"HEADLINE: {title}\nFACTS: {facts_context}\n\nVERIFIED VISUALS:\n{tile_lines}"
     )
-    res, tag = call_text_json(prompt, temperature=0.45)
+    res, tag = call_text_json(prompt, temperature=0.4)
     if not res or not isinstance(res.get("beats"), list):
         return None, tag
 
-    cleaned: List[Dict[str, Any]] = []
+    by_tid = {int(c["tile_id"]): c for c in clean_candidates}
+    used_tids: set = set()
     seen_nar: List[str] = []
+    beats: List[Dict[str, Any]] = []
+
     for idx, item in enumerate(res["beats"]):
         if not isinstance(item, dict):
             continue
         nar = AI_CLICHE_RE.sub("", _clean_text(str(item.get("narration") or ""))).strip()
-        vis = _clean_text(str(item.get("visual_intent") or title))
         if not nar or any(_jaccard(nar, s) >= 0.50 for s in seen_nar):
             continue
+        tid = int(item.get("tile_id") or 0)
+        cand = by_tid.get(tid) if tid not in used_tids else None
+        if cand is None:
+            cand = next((c for c in clean_candidates if int(c["tile_id"]) not in used_tids), None)
+        if cand is None:
+            break
+        used_tids.add(int(cand["tile_id"]))
         seen_nar.append(nar)
-        cleaned.append({
-            "id": f"b{len(cleaned) + 1}",
-            "kind": "photo",
-            "src": "",
+        beats.append({
+            "id": f"b{len(beats) + 1}",
+            "kind": cand["kind"],
+            "src": cand["src"],
+            "backdropSrc": cand.get("backdropSrc", ""),
             "motionStyle": MOTION_STYLES[idx % len(MOTION_STYLES)],
+            "framing": cand.get("framing", "full_bleed"),
+            "focusX": float(cand.get("focusX") or 0.5),
             "narration": nar,
-            "visual_intent": vis,
             "startFrame": 0,
             "durationInFrames": 90,
         })
-    if len(cleaned) < 6:
-        return None, f"too_few_unique_beats:{len(cleaned)}"
-    return cleaned[:9], tag
+
+    if len(beats) < 6:
+        return None, f"too_few_unique_beats:{len(beats)}"
+
+    unused_pool = [c for c in clean_candidates if int(c["tile_id"]) not in used_tids]
+    stamp_title = _clean_text(str(res.get("stamp_title") or title))[:64]
+    captions = res.get("captions") if isinstance(res.get("captions"), dict) else {}
+    return {
+        "stamp_title": stamp_title or title[:64],
+        "beats": beats[:8],
+        "unused_pool": unused_pool,
+        "captions": captions,
+        "facts_context": facts_context,
+    }, tag
 
 
 def verify_global_subtitle_sync(captions: List[Dict[str, Any]], beats: List[Dict[str, Any]], duration_sec: float) -> Dict[str, Any]:
@@ -128,29 +174,144 @@ def verify_global_subtitle_sync(captions: List[Dict[str, Any]], beats: List[Dict
     return {"ok": True, "matched_beats": matched, "span": f"{first_sec:.1f}s->{last_sec:.1f}s"}
 
 
-def zura_final_video_curator(preview_jpg: Path, title: str, beats: List[Dict[str, Any]]) -> Dict[str, Any]:
-    """Fail-Closed Zura Final Curator: audits rendered contact sheet + script via live Gemini Vision."""
-    script_text = " | ".join(b["narration"] for b in beats)
+def zura_final_video_curator(
+    preview_jpg: Path,
+    title: str,
+    beats: List[Dict[str, Any]],
+    facts_context: str = "",
+) -> Dict[str, Any]:
+    """Fail-Closed Zura Final Curator: audits rendered contact sheet + script against article facts."""
+    script_text = " | ".join(f"{b.get('id', f'b{i+1}')}: {b['narration']}" for i, b in enumerate(beats))
+    facts_block = f"\nPROVIDED ARTICLE FACTS (ground truth): {facts_context[:1500]}" if facts_context else ""
     prompt = (
         "You are Zura, GlobeCue's strict Final Video Curator.\n"
-        "Inspect this rendered 9:16 news video contact sheet and its spoken script.\n"
+        "Inspect this rendered 9:16 news video contact sheet (B1..B8) and its spoken script.\n"
+        "Verify script facts strictly against PROVIDED ARTICLE FACTS below — do NOT reject accurate recent 2025-2026 facts based on older memory.\n"
         "REJECT if ANY of these fail:\n"
-        "1. Off-topic visuals, random anchors, chat/social/document/foreign-text screenshots.\n"
+        "1. Off-topic visuals, random TV anchors, chat/social/document/foreign-text screenshots, or stock watermarks.\n"
         "2. Faces or main objects awkwardly cut off on the edge.\n"
-        "3. Official GLOBECUE. logo missing/unreadable or Yellow Stamp broken.\n"
+        "3. Official GLOBECUE. logo missing/unreadable or Yellow Stamp broken/overlapping subtitles.\n"
         "4. Centered subtitles overlapping graphics or unreadable.\n"
         "5. Repetitive or robotic script.\n"
-        f"TITLE: {title}\nSCRIPT: {script_text[:1800]}\n"
-        "Return ONLY JSON: {\"verdict\": \"APPROVE\" or \"REJECT\", \"score\": 0-100, \"reason\": \"short reason\"}"
+        f"TITLE: {title}\nSCRIPT: {script_text[:1800]}{facts_block}\n"
+        "Return ONLY JSON: {\"verdict\": \"APPROVE\" or \"REJECT\", \"score\": 0-100, "
+        "\"bad_beats\": [{\"beat_id\": \"b6\", \"issue\": \"face_cut_off|watermark|off_topic|text_overlay|layout_overlap|low_quality\", "
+        "\"fix\": \"switch_cinematic_fit|replace_visual|adjust_focus_x\", \"focus_x\": 0.5}], \"reason\": \"short reason\"}"
     )
     res, tag = call_vision_json(prompt, preview_jpg, temperature=0.1)
     if not res:
-        return {"verdict": "REJECT", "score": 0, "reason": f"curator_api_error:{tag}", "provider": tag}
+        return {"verdict": "REJECT", "score": 0, "bad_beats": [], "reason": f"curator_api_error:{tag}", "provider": tag}
     verdict = str(res.get("verdict") or "REJECT").upper()
     score = int(res.get("score") or 0)
-    if verdict == "APPROVE" and score < 76:
+    bad_beats = res.get("bad_beats") if isinstance(res.get("bad_beats"), list) else []
+    if verdict == "APPROVE" and (score < 76 or len(bad_beats) > 0):
         verdict = "REJECT"
-    return {"verdict": verdict, "score": score, "reason": str(res.get("reason") or ""), "provider": tag}
+    return {
+        "verdict": verdict,
+        "score": score,
+        "bad_beats": bad_beats,
+        "reason": str(res.get("reason") or ""),
+        "provider": tag,
+    }
+
+
+def apply_surgical_repairs(
+    beats: List[Dict[str, Any]],
+    bad_beats: List[Dict[str, Any]],
+    unused_pool: List[Dict[str, Any]],
+) -> Tuple[List[Dict[str, Any]], int]:
+    """Surgically repair only flagged bad_beats using cinematic_fit, focus_x, or unused clean candidates."""
+    repaired = [dict(b) for b in beats]
+    by_id = {str(b.get("id") or ""): b for b in repaired}
+    changes = 0
+
+    for item in bad_beats:
+        if not isinstance(item, dict):
+            continue
+        bid = str(item.get("beat_id") or "").strip().lower()
+        target = by_id.get(bid)
+        if target is None:
+            continue
+        issue = str(item.get("issue") or "").lower()
+        fix = str(item.get("fix") or "").lower()
+
+        if (fix == "switch_cinematic_fit" or issue == "face_cut_off") and target.get("framing") != "cinematic_fit":
+            target["framing"] = "cinematic_fit"
+            changes += 1
+        elif fix == "adjust_focus_x" and item.get("focus_x") is not None:
+            try:
+                target["focusX"] = max(0.1, min(0.9, float(item["focus_x"])))
+                changes += 1
+            except (TypeError, ValueError):
+                pass
+        elif unused_pool:
+            cand = unused_pool.pop(0)
+            target["kind"] = cand["kind"]
+            target["src"] = cand["src"]
+            target["backdropSrc"] = cand.get("backdropSrc", "")
+            target["framing"] = cand.get("framing", "full_bleed")
+            target["focusX"] = float(cand.get("focusX") or 0.5)
+            changes += 1
+
+    return repaired, changes
+
+
+def _render_storyboard_frames(
+    entry: str,
+    props_path: Path,
+    beats: List[Dict[str, Any]],
+    total_frames: int,
+    frames_dir: Path,
+    out_sheet_jpg: Path,
+) -> bool:
+    """Render 1 exact frame per beat via Remotion --sequence (~6s) and composite a 4x2 contact sheet."""
+    import cv2  # type: ignore
+    import numpy as np  # type: ignore
+
+    if frames_dir.exists():
+        shutil.rmtree(frames_dir, ignore_errors=True)
+    frames_dir.mkdir(parents=True, exist_ok=True)
+
+    sample_frames: List[int] = []
+    for idx, b in enumerate(beats):
+        mid = int(b["startFrame"] + b["durationInFrames"] * 0.5)
+        if idx == 1 and b["startFrame"] <= 275 and (b["startFrame"] + b["durationInFrames"]) >= 150:
+            mid = max(150, min(275, mid))
+        sample_frames.append(max(0, min(max(0, total_frames - 2), mid)))
+
+    frames_csv = ",".join(str(f) for f in sample_frames)
+    subprocess.run(
+        [
+            "npx", "remotion", "render", entry, "GlobeCueReelV3", str(frames_dir),
+            f"--props={props_path}", f"--frames={frames_csv}", "--sequence",
+            "--image-format=jpeg", "--jpeg-quality=85", "--concurrency=4", "--log=error",
+        ],
+        cwd=str(REMOTION_DIR),
+        check=True,
+    )
+
+    rendered = sorted(
+        frames_dir.glob("*.jpg"),
+        key=lambda p: int(re.search(r"(\d+)", p.stem).group(1)) if re.search(r"(\d+)", p.stem) else 0,
+    )
+    if len(rendered) < len(beats):
+        return False
+
+    tiles: List[np.ndarray] = []
+    for idx, (fp, b) in enumerate(zip(rendered, beats)):
+        img = cv2.imread(str(fp))
+        if img is None:
+            return False
+        tile = cv2.resize(img, (270, 480))
+        cv2.putText(tile, f"B{idx + 1}", (215, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (250, 204, 21), 2)
+        tiles.append(tile)
+
+    cols = 4 if len(tiles) <= 8 else 5
+    while len(tiles) < cols * 2:
+        tiles.append(tiles[-1].copy())
+    sheet = np.vstack([np.hstack(tiles[:cols]), np.hstack(tiles[cols : cols * 2])])
+    cv2.imwrite(str(out_sheet_jpg), sheet, [cv2.IMWRITE_JPEG_QUALITY, 88])
+    return out_sheet_jpg.exists()
 
 
 def run_v3_qc(final_mp4: Path, beats: List[Dict[str, Any]], captions: List[Dict[str, Any]], preview_jpg: Path) -> Dict[str, Any]:
@@ -159,7 +320,12 @@ def run_v3_qc(final_mp4: Path, beats: List[Dict[str, Any]], captions: List[Dict[
 
     if not final_mp4.exists():
         return {"ok": False, "reason": "mp4_missing"}
-    probe = json.loads(subprocess.check_output(["ffprobe", "-v", "error", "-show_format", "-show_streams", "-of", "json", str(final_mp4)], text=True))
+    probe = json.loads(
+        subprocess.check_output(
+            ["ffprobe", "-v", "error", "-show_format", "-show_streams", "-of", "json", str(final_mp4)],
+            text=True,
+        )
+    )
     streams = probe.get("streams") or []
     v_s = next((s for s in streams if s.get("codec_type") == "video"), None)
     a_s = next((s for s in streams if s.get("codec_type") == "audio"), None)
@@ -186,7 +352,7 @@ def run_v3_qc(final_mp4: Path, beats: List[Dict[str, Any]], captions: List[Dict[
             if float(np.mean(img)) < 10.0 or float(np.std(img)) < 8.0:
                 return {"ok": False, "reason": f"dark_or_blank:{b['id']}"}
             tile = cv2.resize(img, (270, 480))
-            cv2.putText(tile, f"B{idx+1} {b['kind']}", (10, 26), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (250, 204, 21), 2)
+            cv2.putText(tile, f"B{idx+1}", (215, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (250, 204, 21), 2)
             tiles.append(tile)
     finally:
         cap.release()
@@ -195,19 +361,50 @@ def run_v3_qc(final_mp4: Path, beats: List[Dict[str, Any]], captions: List[Dict[
         cols = 4 if len(tiles) <= 8 else 5
         while len(tiles) < cols * 2:
             tiles.append(tiles[-1].copy())
-        cv2.imwrite(str(preview_jpg), np.vstack([np.hstack(tiles[:cols]), np.hstack(tiles[cols : cols * 2])]), [cv2.IMWRITE_JPEG_QUALITY, 88])
+        cv2.imwrite(
+            str(preview_jpg),
+            np.vstack([np.hstack(tiles[:cols]), np.hstack(tiles[cols : cols * 2])]),
+            [cv2.IMWRITE_JPEG_QUALITY, 88],
+        )
 
-    return {"ok": True, "duration": round(dur, 2), "size_mb": round(final_mp4.stat().st_size / (1024 * 1024), 2), "subtitle_sync": sub_qc}
+    return {
+        "ok": True,
+        "duration": round(dur, 2),
+        "size_mb": round(final_mp4.stat().st_size / (1024 * 1024), 2),
+        "subtitle_sync": sub_qc,
+    }
 
 
 def fetch_recent_articles(sb_url: str, sb_key: str, limit: int = 25) -> List[Dict[str, Any]]:
     r = requests.get(
         sb_url.rstrip("/") + "/rest/v1/globecue_articles",
         headers={"apikey": sb_key, "Authorization": f"Bearer {sb_key}"},
-        params={"select": "id,slug,title,standfirst,category,hero_image_url,body_blocks,sources,published_at", "order": "published_at.desc", "limit": str(limit)},
+        params={
+            "select": "id,slug,title,standfirst,category,hero_image_url,body_blocks,sources,published_at",
+            "order": "published_at.desc",
+            "limit": str(limit),
+        },
         timeout=20,
     )
     return r.json() if r.status_code == 200 and isinstance(r.json(), list) else []
+
+
+def _prune_old_published_media(queue: Dict[str, Any], sb_url: str, sb_key: str, bucket: str) -> None:
+    now_ts = time.time()
+    to_delete: List[str] = []
+    marker = f"/storage/v1/object/public/{bucket}/"
+    for it in queue.get("items") or []:
+        if it.get("status") != "PUBLISHED" or it.get("media_pruned"):
+            continue
+        if (now_ts - float(it.get("updated_at") or it.get("created_at") or now_ts)) < 43200.0:
+            continue
+        for key in ("video_url", "cover_url", "preview_url"):
+            u = str(it.get(key) or "")
+            if marker in u:
+                to_delete.append(u.split(marker, 1)[1])
+        it["media_pruned"] = True
+    if to_delete:
+        delete_objects(to_delete, sb_url, sb_key, bucket)
 
 
 def _process_single_article(
@@ -219,31 +416,43 @@ def _process_single_article(
     bucket: str,
     pixabay_key: str,
 ) -> Tuple[bool, Dict[str, Any]]:
+    t0 = time.time()
     slug = str(article["slug"])
     title = _clean_text(str(article["title"]))
     sources = article.get("sources") or []
-    src_name = _clean_text(str(sources[0].get("name") or "GlobeCue")) if isinstance(sources, list) and sources and isinstance(sources[0], dict) else "GlobeCue"
+    src_name = (
+        _clean_text(str(sources[0].get("name") or "GlobeCue"))
+        if isinstance(sources, list) and sources and isinstance(sources[0], dict)
+        else "GlobeCue"
+    )
     source_line = f"{src_name.upper()} • {datetime.now(timezone.utc).strftime('%d %b %Y').upper()}"
-
-    beats, script_tag = generate_script_with_intents(article)
-    if not beats:
-        return False, {"status": "SCRIPT_FAILED", "slug": slug, "reason": script_tag}
 
     job_id = f"ys2_{int(time.time())}_{slot}"
     work_dir = Path(tempfile.mkdtemp(prefix=f"reel_ys2_{job_id}_"))
-    job_assets_dir = REMOTION_DIR / "public" / "job_assets" / job_id
+    entry, assets_root = _remotion_entry_and_assets_root()
+    job_assets_dir = assets_root / "job_assets" / job_id
     job_assets_dir.mkdir(parents=True, exist_ok=True)
 
     try:
-        intents = [str(b.get("visual_intent") or "") for b in beats]
-        candidates = harvest_3tier_candidates(article, intents, pixabay_key, work_dir, job_assets_dir, job_id)
-        ok_vis, curated_beats, pre_tag = curate_and_match_visuals(candidates, beats, title, work_dir)
-        if not ok_vis:
-            return False, {"status": "PRE_CURATION_FAILED", "slug": slug, "reason": pre_tag}
+        candidates = harvest_3tier_candidates(
+            article, [title], pixabay_key, work_dir, job_assets_dir, job_id, prescan=article.get("_prescan")
+        )
+        clean_candidates, cat_tag = catalog_clean_candidates(candidates, title, work_dir)
+        if not clean_candidates:
+            return False, {"status": "PRE_CURATION_FAILED", "slug": slug, "reason": cat_tag}
+
+        script_pkg, script_tag = write_footage_matched_script(article, clean_candidates)
+        if not script_pkg:
+            return False, {"status": "SCRIPT_FAILED", "slug": slug, "reason": script_tag}
+
+        curated_beats = script_pkg["beats"]
+        unused_pool = script_pkg["unused_pool"]
+        facts_context = script_pkg["facts_context"]
 
         total_frames, audio_rel, captions = synthesize_editorial_audio(curated_beats, work_dir, job_assets_dir, job_id)
-        props = {
+        props: Dict[str, Any] = {
             "title": title,
+            "stampTitle": script_pkg["stamp_title"],
             "sourceLine": source_line,
             "totalFrames": total_frames,
             "fps": FPS,
@@ -256,22 +465,62 @@ def _process_single_article(
         props_path = work_dir / "props.json"
         props_path.write_text(json.dumps(props, ensure_ascii=False), encoding="utf-8")
 
+        storyboard_jpg = work_dir / "storyboard.jpg"
+        frames_dir = work_dir / "sb_frames"
+        if not _render_storyboard_frames(entry, props_path, curated_beats, total_frames, frames_dir, storyboard_jpg):
+            return False, {"status": "STORYBOARD_FAILED", "slug": slug}
+
+        curator = zura_final_video_curator(storyboard_jpg, title, curated_beats, facts_context=facts_context)
+        repair_rounds = 0
+        while curator.get("verdict") != "APPROVE" and repair_rounds < 2:
+            bad_beats = curator.get("bad_beats") or []
+            repaired_beats, n_chg = apply_surgical_repairs(curated_beats, bad_beats, unused_pool)
+            if n_chg == 0:
+                break
+            repair_rounds += 1
+            curated_beats = repaired_beats
+            props["beats"] = curated_beats
+            props_path.write_text(json.dumps(props, ensure_ascii=False), encoding="utf-8")
+            if not _render_storyboard_frames(entry, props_path, curated_beats, total_frames, frames_dir, storyboard_jpg):
+                break
+            curator = zura_final_video_curator(storyboard_jpg, title, curated_beats, facts_context=facts_context)
+
+        if curator.get("verdict") != "APPROVE":
+            return False, {"status": "ZURA_CURATOR_REJECTED", "slug": slug, "repair_rounds": repair_rounds, "curator": curator}
+
         raw_mp4 = work_dir / "raw.mp4"
         final_mp4 = work_dir / "final.mp4"
         cover_jpg = work_dir / "cover.jpg"
         preview_jpg = work_dir / "preview.jpg"
 
-        subprocess.run(["npx", "remotion", "render", "src/index.ts", "GlobeCueReelV3", str(raw_mp4), f"--props={props_path}", "--codec=h264", "--pixel-format=yuv420p", "--crf=23", "--concurrency=4", "--log=error"], cwd=str(REMOTION_DIR), check=True)
-        subprocess.run(["npx", "remotion", "still", "src/index.ts", "GlobeCueCoverV3", str(cover_jpg), f"--props={props_path}", "--image-format=jpeg", "--jpeg-quality=90", "--log=error"], cwd=str(REMOTION_DIR), check=True)
-        subprocess.run(["ffmpeg", "-y", "-i", str(raw_mp4), "-c:v", "libx264", "-preset", "medium", "-crf", "24", "-maxrate", "2400k", "-bufsize", "4800k", "-pix_fmt", "yuv420p", "-c:a", "copy", "-movflags", "+faststart", str(final_mp4)], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run(
+            [
+                "npx", "remotion", "render", entry, "GlobeCueReelV3", str(raw_mp4),
+                f"--props={props_path}", "--codec=h264", "--x264-preset=veryfast",
+                "--pixel-format=yuv420p", "--crf=25", "--image-format=jpeg",
+                "--jpeg-quality=84", "--concurrency=4", "--log=error",
+            ],
+            cwd=str(REMOTION_DIR), check=True,
+        )
+        subprocess.run(
+            [
+                "npx", "remotion", "still", entry, "GlobeCueCoverV3", str(cover_jpg),
+                f"--props={props_path}", "--image-format=jpeg", "--jpeg-quality=90", "--log=error",
+            ],
+            cwd=str(REMOTION_DIR), check=True,
+        )
+
+        if raw_mp4.stat().st_size <= 9_500_000:
+            subprocess.run(["ffmpeg", "-y", "-i", str(raw_mp4), "-c", "copy", "-movflags", "+faststart", str(final_mp4)], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        else:
+            subprocess.run(
+                ["ffmpeg", "-y", "-i", str(raw_mp4), "-c:v", "libx264", "-preset", "veryfast", "-crf", "25", "-maxrate", "2400k", "-bufsize", "4800k", "-pix_fmt", "yuv420p", "-c:a", "copy", "-movflags", "+faststart", str(final_mp4)],
+                check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
 
         qc = run_v3_qc(final_mp4, curated_beats, captions, preview_jpg)
         if not qc.get("ok"):
             return False, {"status": "QC_FAILED", "slug": slug, "qc": qc}
-
-        curator = zura_final_video_curator(preview_jpg, title, curated_beats)
-        if curator.get("verdict") != "APPROVE":
-            return False, {"status": "ZURA_CURATOR_REJECTED", "slug": slug, "curator": curator}
 
         prefix = "reels/preview" if preview_only else f"reels/v2/{datetime.now(timezone.utc).strftime('%Y-%m')}"
         video_url = upload_file(final_mp4, f"{prefix}/{slug}.mp4", "video/mp4", sb_url, sb_key, bucket)
@@ -280,6 +529,7 @@ def _process_single_article(
 
         if not preview_only and video_url and cover_url:
             q = load_queue(sb_url, sb_key, bucket)
+            _prune_old_published_media(q, sb_url, sb_key, bucket)
             q["items"].append({
                 "slug": slug,
                 "title": title,
@@ -288,10 +538,13 @@ def _process_single_article(
                 "video_url": video_url,
                 "cover_url": cover_url,
                 "preview_url": preview_url or "",
+                "article_url": f"https://globecue.tech/article/{slug}",
+                "captions": script_pkg["captions"],
                 "media_sha256": sha256_file(final_mp4),
                 "duration_sec": qc["duration"],
                 "size_mb": qc["size_mb"],
                 "curator": curator,
+                "repair_rounds": repair_rounds,
                 "created_at": time.time(),
                 "updated_at": time.time(),
             })
@@ -300,8 +553,10 @@ def _process_single_article(
         return True, {
             "status": "PREVIEW_READY" if preview_only else "READY",
             "slug": slug,
+            "elapsed_sec": round(time.time() - t0, 1),
+            "repair_rounds": repair_rounds,
             "script_provider": script_tag,
-            "pre_curator": pre_tag,
+            "pre_curator": cat_tag,
             "curator": curator,
             "qc": qc,
             "video_url": video_url,
@@ -317,7 +572,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="GlobeCue Yellow Stamp v2 Builder")
     parser.add_argument("--slot", type=int, default=int(os.getenv("REEL_MATRIX_SLOT", "0")))
     parser.add_argument("--preview-only", action="store_true")
-    parser.add_argument("--max-candidates", type=int, default=4)
+    parser.add_argument("--force", action="store_true")
+    parser.add_argument("--target-stock", type=int, default=3)
+    parser.add_argument("--max-builds", type=int, default=0)
+    parser.add_argument("--max-candidates", type=int, default=6)
     args = parser.parse_args(argv)
 
     sb_url = os.getenv("SUPABASE_URL", "").strip()
@@ -329,18 +587,39 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 1
 
     queue = load_queue(sb_url, sb_key, bucket)
+    ready_count = sum(1 for it in (queue.get("items") or []) if it.get("status") == "READY")
+    if not args.preview_only and not args.force and ready_count >= args.target_stock:
+        print(json.dumps({"status": "STOCK_FULL", "ready_count": ready_count, "target_stock": args.target_stock}))
+        return 0
+
+    max_builds = args.max_builds if args.max_builds > 0 else (1 if args.preview_only else max(1, min(2, args.target_stock - ready_count)))
     blocked = {str(it.get("slug") or "") for it in (queue.get("items") or []) if it.get("status") in ("READY", "PUBLISHED")}
-    articles = [a for a in fetch_recent_articles(sb_url, sb_key, limit=25) if str(a.get("slug") or "") not in blocked and str(a.get("hero_image_url") or "").startswith("https://")]
+    raw_articles = [
+        a for a in fetch_recent_articles(sb_url, sb_key, limit=25)
+        if str(a.get("slug") or "") not in blocked and str(a.get("hero_image_url") or "").startswith("https://")
+    ]
+    ranked_articles = prescan_articles_by_footage(raw_articles, max_scan=20)
 
+    built: List[Dict[str, Any]] = []
     errors: List[Dict[str, Any]] = []
-    for idx, art in enumerate(articles[: max(1, args.max_candidates)], 1):
-        ok, res = _process_single_article(art, args.slot, args.preview_only, sb_url, sb_key, bucket, pixabay_key)
-        print(f"[CANDIDATE {idx}/{args.max_candidates}] slug={art.get('slug')} status={res.get('status')}", file=sys.stderr, flush=True)
+    for idx, art in enumerate(ranked_articles[: max(1, args.max_candidates)], 1):
+        ps_score = (art.get("_prescan") or {}).get("score", 0)
+        ok, res = _process_single_article(art, args.slot + idx - 1, args.preview_only, sb_url, sb_key, bucket, pixabay_key)
+        print(
+            f"[CANDIDATE {idx}/{args.max_candidates}] prescan={ps_score} slug={art.get('slug')} status={res.get('status')}",
+            file=sys.stderr, flush=True,
+        )
         if ok:
-            print(json.dumps(res, ensure_ascii=False))
-            return 0
-        errors.append(res)
+            built.append(res)
+            if len(built) >= max_builds:
+                print(json.dumps(built[0] if len(built) == 1 else {"status": "BUILT", "count": len(built), "items": built}, ensure_ascii=False))
+                return 0
+        else:
+            errors.append(res)
 
+    if built:
+        print(json.dumps(built[0] if len(built) == 1 else {"status": "BUILT", "count": len(built), "items": built}, ensure_ascii=False))
+        return 0
     print(json.dumps({"status": "ALL_CANDIDATES_REJECTED", "attempts": errors}, ensure_ascii=False))
     return 1
 

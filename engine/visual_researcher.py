@@ -1,34 +1,50 @@
-"""3-Tier Semantic Visual Harvester + Pre-Render Vision Curation & Focus-Point Framing."""
+"""3-Tier Semantic Visual Harvester + 20-Article Pre-Scan + OpenCV Smart-Focus + Vision Cataloger."""
 
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 import requests
-from PIL import Image, ImageStat
+from PIL import Image, ImageEnhance, ImageFilter, ImageStat
 
 from engine.llm_client import call_vision_json
 
-BROWSER_UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+BROWSER_UA = (
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
 BLOCKED_DOMAINS = {
     "shutterstock.com", "gettyimages.com", "alamy.com", "istockphoto.com",
     "dreamstime.com", "123rf.com", "depositphotos.com", "vecteezy.com",
+    "ftcdn.net", "adobe.com", "stock.adobe.com", "svgsilh.com", "clipart",
     "pixabay.com", "pexels.com", "freepik.com", "edurev.in", "pinterest.com",
-    "ytimg.com", "i.ytimg.com", "bilibili.com", "hdslb.com", "zhimg.com",
-    "sinaimg.cn", "sohu.com", "qq.com", "toutiao.com", "byteimg.com",
-    "reddit.com", "redd.it", "twimg.com", "threads.net",
+    "ytimg.com", "i.ytimg.com", "youtube.com", "youtu.be", "vimeo.com",
+    "bilibili.com", "hdslb.com", "zhimg.com", "sinaimg.cn", "sohu.com",
+    "qq.com", "toutiao.com", "byteimg.com", "reddit.com", "redd.it",
+    "twimg.com", "threads.net", "tiktok.com", "facebook.com", "instagram.com",
+    "fbcdn.net", "theguardian.com", "guim.co.uk", "substackcdn.com",
 }
+BLOCKED_EXTS = (".png", ".svg", ".gif", ".ico")
 BAD_PIXABAY_TAGS = {
     "cartoon", "animation", "3d render", "green screen", "chroma", "abstract background",
     "fractal", "blinds", "curtain", "shutter", "window", "fitness", "yoga", "workout",
     "police", "handcuffs", "jail", "glitch",
 }
-SLOP_TITLE_WORDS = {"reaction", "podcast", "tutorial", "pookie", "disclaimer", "prank", "shorts", "tiktok", "meme"}
-COMPETING_BRANDS = {"apple", "tesla", "openai", "anthropic", "google", "microsoft", "nvidia", "amazon", "meta", "sony", "playstation"}
+SLOP_TITLE_WORDS = {
+    "reaction", "podcast", "tutorial", "pookie", "disclaimer", "prank", "shorts",
+    "tiktok", "meme", "online earning", "whatsapp", "drama", "episode", "trailer",
+    "full movie", "bestie", "boyfriend", "girlfriend", "billionaire",
+}
+COMPETING_BRANDS = {
+    "apple", "tesla", "openai", "anthropic", "google", "microsoft",
+    "nvidia", "amazon", "meta", "sony", "playstation",
+}
 ENTITY_VISUAL_MAP: Dict[str, List[str]] = {
     "ai": ["server room data center", "software engineer coding"],
     "meta": ["smartphone social media", "modern tech office"],
@@ -40,11 +56,17 @@ ENTITY_VISUAL_MAP: Dict[str, List[str]] = {
     "china": ["shanghai skyline", "factory manufacturing"],
     "cybersecurity": ["cybersecurity code", "server room"],
 }
+PREFERRED_DM_CHANNELS = {"news", "tech", "school", "auto"}
 
 
 def _is_blocked_url(url: str) -> bool:
-    u = url.lower()
-    return not u.startswith("https://") or any(d in u for d in BLOCKED_DOMAINS)
+    u = (url or "").strip().lower()
+    if not u.startswith("https://"):
+        return True
+    if any(d in u for d in BLOCKED_DOMAINS):
+        return True
+    path_part = u.split("?", 1)[0].split("#", 1)[0]
+    return path_part.endswith(BLOCKED_EXTS)
 
 
 def title_matches_article(video_title: str, article_title: str) -> bool:
@@ -53,11 +75,15 @@ def title_matches_article(video_title: str, article_title: str) -> bool:
     if not vt or re.search(r"[^\x00-\x7F\u00C0-\u024F]", vt):
         return False
     vt_low = vt.lower()
+    if any(w in vt_low for w in SLOP_TITLE_WORDS):
+        return False
     at_low = (article_title or "").lower()
     vt_tokens = set(re.findall(r"[a-z0-9]{3,}", vt_low))
-    at_tokens = {w for w in re.findall(r"[a-z0-9]{3,}", at_low) if w not in {"the", "and", "for", "with", "from", "that", "this", "over", "into", "about", "made", "says"}}
-    if vt_tokens & SLOP_TITLE_WORDS:
-        return False
+    at_tokens = {
+        w
+        for w in re.findall(r"[a-z0-9]{3,}", at_low)
+        if w not in {"the", "and", "for", "with", "from", "that", "this", "over", "into", "about", "made", "says"}
+    }
     for brand in COMPETING_BRANDS:
         if brand in vt_tokens and brand not in at_tokens:
             return False
@@ -112,19 +138,177 @@ def _extract_thumb(mp4_path: Path, thumb_jpg: Path) -> bool:
         return False
 
 
+def _make_blurred_backdrop(thumb_path: Path, out_jpg: Path) -> bool:
+    """Pre-bake 180x320 dark blurred backdrop JPEG so Remotion renders cinematic_fit 3x faster."""
+    try:
+        with Image.open(thumb_path) as im:
+            rgb = im.convert("RGB").resize((180, 320), Image.Resampling.BILINEAR)
+            blurred = rgb.filter(ImageFilter.GaussianBlur(radius=14))
+            darkened = ImageEnhance.Brightness(blurred).enhance(0.35)
+            darkened.save(out_jpg, format="JPEG", quality=75, optimize=True)
+        return out_jpg.exists()
+    except Exception:
+        return False
+
+
+def analyze_visual_framing(image_path: Path) -> Tuple[float, str]:
+    """Deterministic OpenCV face-box framing: returns (focus_x, 'full_bleed'|'cinematic_fit')."""
+    try:
+        import cv2  # type: ignore
+
+        img = cv2.imread(str(image_path))
+        if img is None:
+            return 0.5, "full_bleed"
+        h, w = img.shape[:2]
+        if w <= 0 or h <= 0:
+            return 0.5, "full_bleed"
+        aspect = w / float(h)
+        cascade_path = os.path.join(cv2.data.haarcascades, "haarcascade_frontalface_default.xml")
+        if not os.path.exists(cascade_path):
+            return 0.5, "cinematic_fit" if aspect >= 1.95 else "full_bleed"
+
+        gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+        clf = cv2.CascadeClassifier(cascade_path)
+        faces = clf.detectMultiScale(gray, scaleFactor=1.15, minNeighbors=5, minSize=(45, 45))
+        if len(faces) >= 2:
+            min_x = min(int(fx) for (fx, _, _, _) in faces)
+            max_x = max(int(fx + fw) for (fx, _, fw, _) in faces)
+            span = (max_x - min_x) / float(w)
+            cx = max(0.15, min(0.85, ((min_x + max_x) / 2.0) / float(w)))
+            return (0.5, "cinematic_fit") if span > 0.42 else (round(cx, 3), "full_bleed")
+        if len(faces) == 1:
+            fx, _, fw, _ = faces[0]
+            cx = max(0.12, min(0.88, (fx + fw / 2.0) / float(w)))
+            if (fw / float(w)) > 0.45 or aspect > 1.9:
+                return round(cx, 3), "cinematic_fit"
+            return round(cx, 3), "full_bleed"
+        if aspect >= 1.95:
+            return 0.5, "cinematic_fit"
+    except Exception:
+        pass
+    return 0.5, "full_bleed"
+
+
 def _search_dailymotion(query: str, limit: int = 8) -> List[Dict[str, Any]]:
     try:
         r = requests.get(
             "https://api.dailymotion.com/videos",
-            params={"search": query, "fields": "id,title,duration", "limit": str(limit), "sort": "relevance"},
+            params={
+                "search": query,
+                "fields": "id,title,duration,channel,verified,owner.screenname,thumbnail_480_url",
+                "languages": "en",
+                "longer_than": "0",
+                "shorter_than": "10",
+                "limit": str(limit),
+                "sort": "relevance",
+            },
             headers={"User-Agent": BROWSER_UA},
-            timeout=12,
+            timeout=10,
         )
         if r.status_code != 200:
             return []
-        return [v for v in (r.json().get("list") or []) if 20 <= int(v.get("duration") or 0) <= 600 and v.get("id")]
+        hits = [
+            v
+            for v in (r.json().get("list") or [])
+            if 15 <= int(v.get("duration") or 0) <= 600 and v.get("id")
+        ]
+        hits.sort(
+            key=lambda v: (
+                1 if str(v.get("channel") or "").lower() in PREFERRED_DM_CHANNELS else 0,
+                1 if v.get("verified") else 0,
+            ),
+            reverse=True,
+        )
+        return hits
     except requests.RequestException:
         return []
+
+
+def _quick_bing_photos(query: str, count: int = 10) -> List[str]:
+    try:
+        br = requests.get(
+            "https://www.bing.com/images/async",
+            params={
+                "q": query,
+                "qft": "+filterui:imagesize-large",
+                "first": "1",
+                "count": str(count),
+                "adlt": "strict",
+            },
+            headers={"User-Agent": BROWSER_UA},
+            timeout=8,
+        )
+        if br.status_code != 200:
+            return []
+        return [
+            u
+            for u in re.findall(r'murl&quot;:&quot;(https://[^&]+?)&quot;', br.text)
+            if not _is_blocked_url(u)
+        ]
+    except requests.RequestException:
+        return []
+
+
+def prescan_articles_by_footage(articles: List[Dict[str, Any]], max_scan: int = 20) -> List[Dict[str, Any]]:
+    """Fast parallel 0-LLM pre-scan of up to 20 articles, ranking #1 footage-richest article first."""
+    pool = [dict(a) for a in articles[:max_scan]]
+    if not pool:
+        return []
+
+    def _scan_one(art: Dict[str, Any]) -> Dict[str, Any]:
+        title = str(art.get("title") or "")
+        clean_q = re.sub(r"[^A-Za-z0-9\s]+", " ", title).strip()
+        short_q = " ".join(clean_q.split()[:5])
+        dm_hits = [
+            h
+            for h in _search_dailymotion(short_q, limit=6)
+            if title_matches_article(str(h.get("title") or ""), title)
+        ]
+        photo_urls: List[str] = []
+        seen = set()
+
+        def _add(u: str) -> None:
+            u = str(u or "").strip()
+            if u and not _is_blocked_url(u) and u not in seen:
+                seen.add(u)
+                photo_urls.append(u)
+
+        hero_u = str(art.get("hero_image_url") or "")
+        hero_ok = bool(hero_u and not _is_blocked_url(hero_u))
+        _add(hero_u)
+        for blk in art.get("body_blocks") or []:
+            if isinstance(blk, dict) and blk.get("type") == "inline_image":
+                _add(str(blk.get("url") or ""))
+        for u in _quick_bing_photos(f"{short_q} news", count=10):
+            _add(u)
+
+        score = (len(dm_hits) * 5) + min(len(photo_urls), 12) + (2 if hero_ok else 0)
+        art["_prescan"] = {"score": score, "dm_hits": dm_hits, "photo_urls": photo_urls}
+        return art
+
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        scanned = list(ex.map(_scan_one, pool))
+    scanned.sort(key=lambda a: int((a.get("_prescan") or {}).get("score") or 0), reverse=True)
+    return scanned
+
+
+def _scrape_source_og_images(article: Dict[str, Any]) -> List[str]:
+    out: List[str] = []
+    for src in (article.get("sources") or [])[:2]:
+        if not isinstance(src, dict):
+            continue
+        u = str(src.get("url") or "").strip()
+        if not u.startswith("https://"):
+            continue
+        try:
+            r = requests.get(u, headers={"User-Agent": BROWSER_UA}, timeout=5)
+            if r.status_code == 200:
+                m = re.search(r'<meta[^>]+property=["\']og:image["\'][^>]+content=["\'](https://[^"\']+)["\']', r.text, re.I)
+                if m and not _is_blocked_url(m.group(1)):
+                    out.append(m.group(1))
+        except requests.RequestException:
+            continue
+    return out
 
 
 def harvest_3tier_candidates(
@@ -134,36 +318,58 @@ def harvest_3tier_candidates(
     work_dir: Path,
     job_assets_dir: Path,
     job_id: str,
+    prescan: Optional[Dict[str, Any]] = None,
 ) -> List[Dict[str, Any]]:
-    """Harvest uncropped Tier 1 (Real Video) -> Tier 2 (Real Photo) -> Tier 3 (Pixabay) candidates with thumbs."""
+    """Harvest uncropped Tier 1 (Real Video) -> Tier 2 (Real Photo) -> Tier 3 (Pixabay) with Smart-Focus + backdrop."""
     candidates: List[Dict[str, Any]] = []
     article_title = str(article.get("title") or "")
     clean_q = re.sub(r"[^A-Za-z0-9\s]+", " ", article_title).strip()
+    ps = prescan if prescan is not None else (article.get("_prescan") or {})
 
-    # Tier 1: Title-verified Dailymotion real news videos (uncropped 1280x720)
-    dm_hits = [h for h in _search_dailymotion(" ".join(clean_q.split()[:5]), limit=8) if title_matches_article(str(h.get("title") or ""), article_title)]
-    for hit in dm_hits[:2]:
+    # Tier 1: Title-verified Dailymotion real news videos (7% edge trim strips TV corner logos)
+    dm_hits = ps.get("dm_hits") if isinstance(ps.get("dm_hits"), list) else [
+        h for h in _search_dailymotion(" ".join(clean_q.split()[:5]), limit=8)
+        if title_matches_article(str(h.get("title") or ""), article_title)
+    ]
+    for hit in dm_hits[:4]:
         dm_id = str(hit["id"])
         raw = work_dir / f"dm_{dm_id}.mp4"
         out_name = f"t1_{dm_id}.mp4"
         out_mp4 = job_assets_dir / out_name
         try:
             subprocess.run(
-                ["yt-dlp", "--no-warnings", "--quiet", "-f", "best[height<=720][ext=mp4]/best[ext=mp4]/best", "--download-sections", "*12-20", "-o", str(raw), f"https://www.dailymotion.com/video/{dm_id}"],
-                timeout=45, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                [
+                    "yt-dlp", "--no-warnings", "--quiet",
+                    "-f", "best[height<=720][ext=mp4]/best[ext=mp4]/best",
+                    "--download-sections", "*12-20", "-o", str(raw),
+                    f"https://www.dailymotion.com/video/{dm_id}",
+                ],
+                timeout=40, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             )
             subprocess.run(
-                ["ffmpeg", "-y", "-i", str(raw), "-t", "6", "-an", "-vf", "scale=1280:-2,eq=brightness=0.04:contrast=1.05:saturation=1.06,fps=30", "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p", str(out_mp4)],
+                [
+                    "ffmpeg", "-y", "-i", str(raw), "-t", "6", "-an",
+                    "-vf", "crop=iw*0.86:ih*0.86:iw*0.07:ih*0.07,scale=1280:-2,eq=brightness=0.04:contrast=1.05:saturation=1.06,fps=30",
+                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p", str(out_mp4),
+                ],
                 check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             )
             raw.unlink(missing_ok=True)
             thumb = work_dir / f"thumb_t1_{dm_id}.jpg"
             if out_mp4.exists() and clip_has_real_motion(out_mp4) and _extract_thumb(out_mp4, thumb):
-                candidates.append({"tier": "T1-VID", "kind": "video", "src": f"job_assets/{job_id}/{out_name}", "thumb": thumb})
+                fx, framing = analyze_visual_framing(thumb)
+                bg_name = f"bg_t1_{dm_id}.jpg"
+                bg_ok = _make_blurred_backdrop(thumb, job_assets_dir / bg_name)
+                candidates.append({
+                    "tier": "T1-VID", "kind": "video",
+                    "src": f"job_assets/{job_id}/{out_name}",
+                    "backdropSrc": f"job_assets/{job_id}/{bg_name}" if bg_ok else "",
+                    "thumb": thumb, "focusX": fx, "framing": framing,
+                })
         except Exception:
             raw.unlink(missing_ok=True)
 
-    # Tier 2: Clean uncropped real news photos (hero + inline + Bing per intent)
+    # Tier 2: Clean uncropped real news photos (hero + inline + source og:image + Bing large)
     photo_urls: List[str] = []
     seen_u = set()
 
@@ -173,33 +379,32 @@ def harvest_3tier_candidates(
             seen_u.add(u)
             photo_urls.append(u)
 
+    for u in (ps.get("photo_urls") or []):
+        _add_u(u)
     _add_u(str(article.get("hero_image_url") or ""))
     for blk in article.get("body_blocks") or []:
         if isinstance(blk, dict) and blk.get("type") == "inline_image":
             _add_u(str(blk.get("url") or ""))
+    for u in _scrape_source_og_images(article):
+        _add_u(u)
     for q in [" ".join(clean_q.split()[:5]) + " news", *(intents[:2])]:
-        try:
-            br = requests.get("https://www.bing.com/images/async", params={"q": q, "first": "1", "count": "12", "adlt": "strict"}, headers={"User-Agent": BROWSER_UA}, timeout=10)
-            if br.status_code == 200:
-                for m in re.findall(r'murl&quot;:&quot;(https://[^&]+?)&quot;', br.text):
-                    _add_u(m)
-        except requests.RequestException:
-            pass
+        for u in _quick_bing_photos(q, count=10):
+            _add_u(u)
 
     seen_hashes: set = set()
-    for idx, u in enumerate(photo_urls[:18]):
+    for idx, u in enumerate(photo_urls[:22]):
         fname = f"t2_{idx}.jpg"
         dest = job_assets_dir / fname
         try:
-            r = requests.get(u, headers={"User-Agent": BROWSER_UA}, timeout=10)
-            if r.status_code != 200 or len(r.content) < 6000:
+            r = requests.get(u, headers={"User-Agent": BROWSER_UA}, timeout=9)
+            if r.status_code != 200 or len(r.content) < 7000:
                 continue
             raw = dest.with_suffix(".raw")
             raw.write_bytes(r.content)
             with Image.open(raw) as im:
                 rgb = im.convert("RGB")
                 w, h = rgb.size
-                if w < 500 or h < 320 or is_chat_or_doc_screenshot(rgb):
+                if w < 520 or h < 320 or is_chat_or_doc_screenshot(rgb):
                     raw.unlink(missing_ok=True)
                     continue
                 st = ImageStat.Stat(rgb)
@@ -215,19 +420,37 @@ def harvest_3tier_candidates(
                 dest.unlink(missing_ok=True)
                 continue
             seen_hashes.add(fh)
-            candidates.append({"tier": "T2-IMG", "kind": "photo", "src": f"job_assets/{job_id}/{fname}", "thumb": dest})
-            if len([c for c in candidates if c["tier"] == "T2-IMG"]) >= 10:
+            fx, framing = analyze_visual_framing(dest)
+            bg_name = f"bg_t2_{idx}.jpg"
+            bg_ok = _make_blurred_backdrop(dest, job_assets_dir / bg_name)
+            candidates.append({
+                "tier": "T2-IMG", "kind": "photo",
+                "src": f"job_assets/{job_id}/{fname}",
+                "backdropSrc": f"job_assets/{job_id}/{bg_name}" if bg_ok else "",
+                "thumb": dest, "focusX": fx, "framing": framing,
+            })
+            if len([c for c in candidates if c["tier"] == "T2-IMG"]) >= 12:
                 break
         except Exception:
             dest.with_suffix(".raw").unlink(missing_ok=True)
 
-    # Tier 3: Pixabay fallback if < 10 candidates
-    if pixabay_key and len(candidates) < 10:
-        px_queries = list(dict.fromkeys([q for ent, ql in ENTITY_VISUAL_MAP.items() if re.search(rf"\b{re.escape(ent)}\b", article_title.lower()) for q in ql] + intents[:2]))
+    # Tier 3: Pixabay HD motion fallback if < 12 candidates or 0 real videos
+    t1_count = len([c for c in candidates if c["tier"] == "T1-VID"])
+    if pixabay_key and (len(candidates) < 12 or t1_count == 0):
+        px_queries = list(
+            dict.fromkeys(
+                [q for ent, ql in ENTITY_VISUAL_MAP.items() if re.search(rf"\b{re.escape(ent)}\b", article_title.lower()) for q in ql]
+                + intents[:2]
+            )
+        )
         seen_ids = set()
         for q in px_queries[:3]:
             try:
-                r = requests.get("https://pixabay.com/api/videos/", params={"key": pixabay_key, "q": q, "video_type": "film", "per_page": "5", "safesearch": "true"}, headers={"User-Agent": BROWSER_UA}, timeout=10)
+                r = requests.get(
+                    "https://pixabay.com/api/videos/",
+                    params={"key": pixabay_key, "q": q, "video_type": "film", "per_page": "5", "safesearch": "true"},
+                    headers={"User-Agent": BROWSER_UA}, timeout=10,
+                )
                 if r.status_code != 200:
                     continue
                 for h in r.json().get("hits") or []:
@@ -247,17 +470,107 @@ def harvest_3tier_candidates(
                         with open(raw_mp4, "wb") as f:
                             for ch in vr.iter_content(65536):
                                 f.write(ch)
-                    subprocess.run(["ffmpeg", "-y", "-stream_loop", "-1", "-i", str(raw_mp4), "-t", "6", "-an", "-vf", "scale=1280:-2,eq=brightness=0.06:contrast=1.05:saturation=1.06,fps=30", "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p", str(out_mp4)], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    subprocess.run(
+                        [
+                            "ffmpeg", "-y", "-stream_loop", "-1", "-i", str(raw_mp4), "-t", "6", "-an",
+                            "-vf", "scale=1280:-2,eq=brightness=0.06:contrast=1.05:saturation=1.06,fps=30",
+                            "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p", str(out_mp4),
+                        ],
+                        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    )
                     raw_mp4.unlink(missing_ok=True)
                     thumb = work_dir / f"thumb_t3_{h['id']}.jpg"
                     if out_mp4.exists() and clip_has_real_motion(out_mp4) and _extract_thumb(out_mp4, thumb):
-                        candidates.append({"tier": "T3-PIX", "kind": "video", "src": f"job_assets/{job_id}/{out_name}", "thumb": thumb})
-                        if len(candidates) >= 14:
+                        fx, framing = analyze_visual_framing(thumb)
+                        bg_name = f"bg_t3_{h['id']}.jpg"
+                        bg_ok = _make_blurred_backdrop(thumb, job_assets_dir / bg_name)
+                        candidates.append({
+                            "tier": "T3-PIX", "kind": "video",
+                            "src": f"job_assets/{job_id}/{out_name}",
+                            "backdropSrc": f"job_assets/{job_id}/{bg_name}" if bg_ok else "",
+                            "thumb": thumb, "focusX": fx, "framing": framing,
+                        })
+                        if len(candidates) >= 16:
                             break
             except Exception:
                 continue
 
+    tier_order = {"T1-VID": 0, "T2-IMG": 1, "T3-PIX": 2}
+    candidates.sort(key=lambda c: tier_order.get(c["tier"], 9))
     return candidates[:16]
+
+
+def catalog_clean_candidates(
+    candidates: List[Dict[str, Any]],
+    article_title: str,
+    work_dir: Path,
+) -> Tuple[List[Dict[str, Any]], str]:
+    """1-Call Gemini Vision Cataloger BEFORE scriptwriting: filters junk & describes every clean tile."""
+    import cv2  # type: ignore
+    import numpy as np  # type: ignore
+
+    if len(candidates) < 6:
+        return [], f"too_few_candidates:{len(candidates)}"
+
+    tiles: List[np.ndarray] = []
+    for idx, c in enumerate(candidates):
+        img = cv2.imread(str(c["thumb"]))
+        if img is None:
+            img = np.zeros((202, 360, 3), dtype=np.uint8)
+        tile = cv2.resize(img, (360, 202))
+        cv2.rectangle(tile, (0, 0), (155, 28), (11, 13, 18), -1)
+        cv2.putText(tile, f"[{idx + 1}] {c['tier']}", (6, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (250, 204, 21), 2)
+        tiles.append(tile)
+
+    cols = 4
+    rows_n = (len(tiles) + cols - 1) // cols
+    while len(tiles) < rows_n * cols:
+        tiles.append(np.zeros((202, 360, 3), dtype=np.uint8))
+    sheet = np.vstack([np.hstack(tiles[r * cols : (r + 1) * cols]) for r in range(rows_n)])
+    sheet_path = work_dir / "pre_curation_sheet.jpg"
+    cv2.imwrite(str(sheet_path), sheet, [cv2.IMWRITE_JPEG_QUALITY, 90])
+
+    prompt = (
+        f"You are GlobeCue's Visual Director. Story: \"{article_title}\"\n"
+        f"Inspect the numbered contact sheet [1..{len(candidates)}].\n"
+        "REJECT any tile showing: stock watermarks (Adobe Stock, Getty, Shutterstock, Alamy), "
+        "heavy overlaid text/headlines/YouTube thumbnails/Guardian cards, chat/social/webpage screenshots, "
+        "unrelated brands/politicians, blurry/dark frames, or talking-head TV studio anchors with big lower-thirds.\n"
+        "For EVERY CLEAN, USABLE tile, return:\n"
+        "- tile_id: integer\n"
+        "- summary: 6-10 word exact description of what is visible\n"
+        "- focus_x: horizontal center of main subject/face (0.0=left, 0.5=center, 1.0=right)\n"
+        "- framing: \"cinematic_fit\" if wide logo/text/group shot that must NOT be cropped, else \"full_bleed\".\n"
+        "Return ONLY JSON: {\"clean\": [{\"tile_id\": 1, \"summary\": \"...\", \"focus_x\": 0.5, \"framing\": \"full_bleed\"}, ...]}"
+    )
+
+    res, tag = call_vision_json(prompt, sheet_path, temperature=0.1)
+    if not res or not isinstance(res.get("clean"), list):
+        return [], f"vision_catalog_failed:{tag}"
+
+    clean_list: List[Dict[str, Any]] = []
+    seen_ids: set = set()
+    for item in res["clean"]:
+        if not isinstance(item, dict):
+            continue
+        tid = int(item.get("tile_id") or 0)
+        if not (1 <= tid <= len(candidates)) or tid in seen_ids:
+            continue
+        seen_ids.add(tid)
+        cand = dict(candidates[tid - 1])
+        cv_fx = float(cand.get("focusX") or 0.5)
+        cv_framing = str(cand.get("framing") or "full_bleed")
+        vis_framing = "cinematic_fit" if item.get("framing") == "cinematic_fit" else "full_bleed"
+        vis_fx = max(0.1, min(0.9, float(item.get("focus_x") or 0.5)))
+        cand["tile_id"] = tid
+        cand["summary"] = str(item.get("summary") or "").strip()[:120]
+        cand["framing"] = "cinematic_fit" if (cv_framing == "cinematic_fit" or vis_framing == "cinematic_fit") else "full_bleed"
+        cand["focusX"] = cv_fx if cv_fx != 0.5 else round(vis_fx, 3)
+        clean_list.append(cand)
+
+    if len(clean_list) < 6:
+        return [], f"too_few_clean_tiles:{len(clean_list)}"
+    return clean_list, tag
 
 
 def curate_and_match_visuals(
@@ -266,74 +579,21 @@ def curate_and_match_visuals(
     article_title: str,
     work_dir: Path,
 ) -> Tuple[bool, List[Dict[str, Any]], str]:
-    """Fail-closed Vision Contact-Sheet Curation: matches unique KEEP visuals to beats with focus_x & framing."""
-    import cv2  # type: ignore
-    import numpy as np  # type: ignore
-
-    if len(candidates) < max(4, len(beats) - 2):
-        return False, beats, f"too_few_candidates:{len(candidates)}"
-
-    tiles: List[np.ndarray] = []
-    for idx, c in enumerate(candidates):
-        img = cv2.imread(str(c["thumb"]))
-        if img is None:
-            img = np.zeros((180, 320, 3), dtype=np.uint8)
-        tile = cv2.resize(img, (320, 180))
-        cv2.rectangle(tile, (0, 0), (145, 28), (11, 13, 18), -1)
-        cv2.putText(tile, f"[{idx + 1}] {c['tier']}", (6, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (250, 204, 21), 2)
-        tiles.append(tile)
-
-    cols = 4
-    rows_n = (len(tiles) + cols - 1) // cols
-    while len(tiles) < rows_n * cols:
-        tiles.append(np.zeros((180, 320, 3), dtype=np.uint8))
-    sheet = np.vstack([np.hstack(tiles[r * cols : (r + 1) * cols]) for r in range(rows_n)])
-    sheet_path = work_dir / "pre_curation_sheet.jpg"
-    cv2.imwrite(str(sheet_path), sheet, [cv2.IMWRITE_JPEG_QUALITY, 88])
-
-    beat_list = "\n".join(f"- {b['id']}: \"{b['narration']}\" (intent: {b.get('visual_intent', '')})" for b in beats)
-    prompt = (
-        f"You are GlobeCue's Visual Director. Story: \"{article_title}\"\n"
-        f"Inspect the numbered contact sheet [1..{len(candidates)}].\n"
-        "REJECT any tile showing: unrelated company/brand, random TV anchor/YouTuber talking, ANY screenshot of a webpage/document/chat/social-post, ANY image with big overlaid headlines/text (like SCMP/YouTube thumbnails), or blurry/dark frame.\n"
-        "Prefer clean photography (T2-IMG without text) and clean moving video (T1-VID / T3-PIX).\n"
-        "Assign 1 UNIQUE KEEP tile to EACH beat below (prioritize T1-VID > T2-IMG > T3-PIX, never reuse the same tile_id across beats).\n"
-        "For each assignment also output:\n"
-        "- focus_x: horizontal center of the main subject/face (0.0=left, 0.5=center, 1.0=right)\n"
-        "- framing: \"cinematic_fit\" if wide logo/text/group shot that must NOT be cropped, else \"full_bleed\".\n"
-        f"BEATS:\n{beat_list}\n"
-        "Return ONLY JSON: {\"assignments\": [{\"beat_id\": \"b1\", \"tile_id\": 1, \"focus_x\": 0.5, \"framing\": \"full_bleed\"}, ...]}"
-    )
-
-    res, tag = call_vision_json(prompt, sheet_path, temperature=0.1)
-    if not res or not isinstance(res.get("assignments"), list):
-        return False, beats, f"pre_curator_failed:{tag}"
-
-    assign_map: Dict[str, Dict[str, Any]] = {}
-    used_tiles: set = set()
-    for a in res["assignments"]:
-        if not isinstance(a, dict):
-            continue
-        bid = str(a.get("beat_id") or "")
-        tid = int(a.get("tile_id") or 0)
-        if bid and 1 <= tid <= len(candidates) and tid not in used_tiles:
-            used_tiles.add(tid)
-            assign_map[bid] = a
-
-    if len(assign_map) < max(4, len(beats) - 1):
-        return False, beats, f"insufficient_clean_matches:{len(assign_map)}/{len(beats)}"
-
+    """Backwards-compatible wrapper mapping clean cataloged tiles onto existing beats."""
+    clean_list, tag = catalog_clean_candidates(candidates, article_title, work_dir)
+    if not clean_list:
+        return False, beats, tag
     updated: List[Dict[str, Any]] = []
-    for b in beats:
-        a = assign_map.get(b["id"])
-        if not a:
-            continue
-        cand = candidates[int(a["tile_id"]) - 1]
+    for idx, b in enumerate(beats):
+        if idx >= len(clean_list):
+            break
+        cand = clean_list[idx]
         updated.append({
             **b,
             "kind": cand["kind"],
             "src": cand["src"],
-            "focusX": float(a.get("focus_x") or 0.5),
-            "framing": "cinematic_fit" if a.get("framing") == "cinematic_fit" else "full_bleed",
+            "backdropSrc": cand.get("backdropSrc", ""),
+            "focusX": cand["focusX"],
+            "framing": cand["framing"],
         })
-    return True, updated, tag
+    return (len(updated) >= 6), updated, tag

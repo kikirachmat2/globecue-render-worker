@@ -5,6 +5,7 @@ export type BeatItem = {
   id: string;
   kind: "photo" | "video";
   src: string;
+  backdropSrc?: string;
   motionStyle?: MotionStyle;
   framing?: FramingMode;
   focusX?: number;
@@ -27,6 +28,7 @@ export type CaptionPhrase = {
 
 export type ReelV3Props = {
   title: string;
+  stampTitle?: string;
   sourceLine: string;
   totalFrames: number;
   fps: number;

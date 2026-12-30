@@ -11,6 +11,10 @@ on:
         description: "Bypass max_stock check"
         required: false
         default: "false"
+      target_stock:
+        description: "Target READY stock in queue.json"
+        required: false
+        default: "3"
 
 concurrency:
   group: globecue-reel-vnext
@@ -39,11 +43,18 @@ jobs:
           sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg libnss3 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libasound2t64 || true
           pip install -q -r requirements.txt
 
-      - name: Install Remotion deps & ensure browser
+      - name: Cache Remotion Chromium browser
+        uses: actions/cache@v4
+        with:
+          path: remotion/node_modules/.remotion
+          key: remotion-browser-${{ runner.os }}-${{ hashFiles('remotion/package-lock.json') }}
+
+      - name: Install Remotion deps, ensure browser, and pre-bundle
         working-directory: remotion
         run: |
           npm ci --no-audit --no-fund
           npx remotion browser ensure
+          npx remotion bundle src/index.ts --out-dir=build
 
       - name: Run Editorial v3 Builder
         env:
@@ -68,4 +79,8 @@ jobs:
           if [ "${{ github.event.inputs.preview_only || 'true' }}" = "true" ]; then
             PREV_FLAG="--preview-only"
           fi
-          python3 engine/reel_vnext.py --slot 0 $PREV_FLAG
+          FORCE_FLAG=""
+          if [ "${{ github.event.inputs.force || 'false' }}" = "true" ]; then
+            FORCE_FLAG="--force"
+          fi
+          python3 engine/reel_vnext.py --slot 0 --target-stock "${{ github.event.inputs.target_stock || '3' }}" $PREV_FLAG $FORCE_FLAG

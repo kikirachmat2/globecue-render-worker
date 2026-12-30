@@ -39,11 +39,17 @@ export const YellowStampLowerThird: React.FC<{
   const translateY = interpolate(exitProgress, [0, 1], [0, 28]);
   const opacity = 1 - exitProgress;
 
+  const cleanTitle = (title || "").trim();
+  const displayTitle =
+    cleanTitle.length > 68
+      ? cleanTitle.slice(0, 65).replace(/\s+\S*$/, "") + "..."
+      : cleanTitle;
+
   return (
     <div
       style={{
         position: "absolute",
-        top: 816,
+        bottom: 770,
         left: 0,
         width: 912,
         zIndex: 35,
@@ -57,27 +63,27 @@ export const YellowStampLowerThird: React.FC<{
         style={{
           backgroundColor: "#FACC15",
           color: "#0B0D12",
-          padding: "36px 52px 36px 64px",
+          padding: "26px 44px 26px 64px",
           fontFamily: FONT_DISPLAY,
-          fontSize: title.length > 64 ? 48 : 54,
+          fontSize: displayTitle.length > 48 ? 40 : displayTitle.length > 36 ? 44 : 48,
           fontWeight: 700,
-          lineHeight: 1.14,
-          letterSpacing: -1.1,
+          lineHeight: 1.12,
+          letterSpacing: -1.0,
           textTransform: "uppercase",
         }}
       >
-        <span style={{ opacity: textOpacity }}>{title}</span>
+        <span style={{ opacity: textOpacity }}>{displayTitle}</span>
       </div>
 
       <div
         style={{
           backgroundColor: "#0B0D12",
           color: "#F8FAFC",
-          padding: "16px 52px 16px 64px",
+          padding: "14px 44px 14px 64px",
           fontFamily: FONT_MONO,
-          fontSize: 27,
+          fontSize: 25,
           fontWeight: 700,
-          letterSpacing: 1.6,
+          letterSpacing: 1.5,
           display: "inline-block",
         }}
       >
