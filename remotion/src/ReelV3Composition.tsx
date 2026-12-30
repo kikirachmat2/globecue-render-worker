@@ -18,50 +18,77 @@ const BeatStage: React.FC<{ beat: BeatItem; isFirst: boolean }> = ({ beat, isFir
   const frame = useCurrentFrame();
   const dur = Math.max(1, beat.durationInFrames);
   const style = beat.motionStyle || "punch_in";
+  const framing = beat.framing || "full_bleed";
+  const focusPct = Math.round(Math.max(0.05, Math.min(0.95, beat.focusX ?? 0.5)) * 100);
 
-  let transform = "scale(1.05)";
+  let transform = "scale(1.04)";
   if (style === "punch_in") {
-    const s = interpolate(frame, [0, dur], [1.02, 1.16]);
-    transform = `scale(${s})`;
+    transform = `scale(${interpolate(frame, [0, dur], [1.0, 1.09])})`;
   } else if (style === "zoom_out") {
-    const s = interpolate(frame, [0, dur], [1.18, 1.03]);
-    transform = `scale(${s})`;
+    transform = `scale(${interpolate(frame, [0, dur], [1.09, 1.0])})`;
   } else if (style === "pan_left") {
-    const tx = interpolate(frame, [0, dur], [38, -38]);
-    transform = `scale(1.18) translateX(${tx}px)`;
+    transform = `scale(1.08) translateX(${interpolate(frame, [0, dur], [18, -18])}px)`;
   } else if (style === "pan_right") {
-    const tx = interpolate(frame, [0, dur], [-38, 38]);
-    transform = `scale(1.18) translateX(${tx}px)`;
+    transform = `scale(1.08) translateX(${interpolate(frame, [0, dur], [-18, 18])}px)`;
   }
 
   const flashOpacity = isFirst
     ? 0
-    : interpolate(frame, [0, 3], [0.24, 0], { extrapolateRight: "clamp" });
+    : interpolate(frame, [0, 3], [0.2, 0], { extrapolateRight: "clamp" });
+
+  const mediaStyle: React.CSSProperties =
+    framing === "cinematic_fit"
+      ? {
+          width: "100%",
+          height: "100%",
+          objectFit: "contain",
+          transform: `scale(${interpolate(frame, [0, dur], [1.0, 1.04])})`,
+        }
+      : {
+          width: "100%",
+          height: "100%",
+          objectFit: "cover",
+          objectPosition: `${focusPct}% 50%`,
+          transform,
+        };
 
   return (
     <AbsoluteFill style={{ backgroundColor: "#0B0D12" }}>
-      {beat.kind === "photo" && beat.src ? (
-        <Img
-          src={staticFile(beat.src)}
-          style={{
-            width: "100%",
-            height: "100%",
-            objectFit: "cover",
-            transform,
-          }}
-        />
-      ) : beat.src ? (
-        <OffthreadVideo
-          src={staticFile(beat.src)}
-          muted
-          style={{
-            width: "100%",
-            height: "100%",
-            objectFit: "cover",
-            transform,
-          }}
-        />
+      {framing === "cinematic_fit" && beat.src ? (
+        <AbsoluteFill style={{ overflow: "hidden" }}>
+          {beat.kind === "photo" ? (
+            <Img
+              src={staticFile(beat.src)}
+              style={{
+                width: "100%",
+                height: "100%",
+                objectFit: "cover",
+                filter: "blur(26px) brightness(0.35)",
+                transform: "scale(1.15)",
+              }}
+            />
+          ) : (
+            <OffthreadVideo
+              src={staticFile(beat.src)}
+              muted
+              style={{
+                width: "100%",
+                height: "100%",
+                objectFit: "cover",
+                filter: "blur(26px) brightness(0.35)",
+                transform: "scale(1.15)",
+              }}
+            />
+          )}
+        </AbsoluteFill>
       ) : null}
+
+      {beat.kind === "photo" && beat.src ? (
+        <Img src={staticFile(beat.src)} style={mediaStyle} />
+      ) : beat.src ? (
+        <OffthreadVideo src={staticFile(beat.src)} muted style={mediaStyle} />
+      ) : null}
+
       <AbsoluteFill
         style={{
           background:
