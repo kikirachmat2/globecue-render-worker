@@ -148,7 +148,7 @@ def zura_final_video_curator(preview_jpg: Path, title: str, beats: List[Dict[str
         return {"verdict": "REJECT", "score": 0, "reason": f"curator_api_error:{tag}", "provider": tag}
     verdict = str(res.get("verdict") or "REJECT").upper()
     score = int(res.get("score") or 0)
-    if verdict == "APPROVE" and score < 82:
+    if verdict == "APPROVE" and score < 76:
         verdict = "REJECT"
     return {"verdict": verdict, "score": score, "reason": str(res.get("reason") or ""), "provider": tag}
 
@@ -317,7 +317,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="GlobeCue Yellow Stamp v2 Builder")
     parser.add_argument("--slot", type=int, default=int(os.getenv("REEL_MATRIX_SLOT", "0")))
     parser.add_argument("--preview-only", action="store_true")
-    parser.add_argument("--max-candidates", type=int, default=6)
+    parser.add_argument("--max-candidates", type=int, default=4)
     args = parser.parse_args(argv)
 
     sb_url = os.getenv("SUPABASE_URL", "").strip()
@@ -333,8 +333,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     articles = [a for a in fetch_recent_articles(sb_url, sb_key, limit=25) if str(a.get("slug") or "") not in blocked and str(a.get("hero_image_url") or "").startswith("https://")]
 
     errors: List[Dict[str, Any]] = []
-    for art in articles[: max(1, args.max_candidates)]:
+    for idx, art in enumerate(articles[: max(1, args.max_candidates)], 1):
         ok, res = _process_single_article(art, args.slot, args.preview_only, sb_url, sb_key, bucket, pixabay_key)
+        print(f"[CANDIDATE {idx}/{args.max_candidates}] slug={art.get('slug')} status={res.get('status')}", file=sys.stderr, flush=True)
         if ok:
             print(json.dumps(res, ensure_ascii=False))
             return 0

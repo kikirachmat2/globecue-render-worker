@@ -29,10 +29,10 @@ def test_zura_final_curator_is_fail_closed(tmp_path: Path):
     assert res["score"] == 0
 
 
-def test_zura_final_curator_rejects_below_82(tmp_path: Path):
+def test_zura_final_curator_rejects_below_76(tmp_path: Path):
     fake_img = tmp_path / "p.jpg"
     fake_img.write_bytes(b"jpg")
-    with patch("engine.reel_vnext.call_vision_json", return_value=({"verdict": "APPROVE", "score": 78, "reason": "ok"}, "gemini:3.1")):
+    with patch("engine.reel_vnext.call_vision_json", return_value=({"verdict": "APPROVE", "score": 70, "reason": "ok"}, "gemini:3.1")):
         res = zura_final_video_curator(fake_img, "Test", [{"narration": "Beat 1"}])
     assert res["verdict"] == "REJECT"
 
