@@ -291,7 +291,7 @@ def _render_storyboard_frames(
     )
 
     rendered = sorted(
-        frames_dir.glob("*.jpg"),
+        list(frames_dir.glob("*.jpg")) + list(frames_dir.glob("*.jpeg")),
         key=lambda p: int(re.search(r"(\d+)", p.stem).group(1)) if re.search(r"(\d+)", p.stem) else 0,
     )
     if len(rendered) < len(beats):
