@@ -47,16 +47,83 @@ COMPETING_BRANDS = {
 }
 ENTITY_VISUAL_MAP: Dict[str, List[str]] = {
     "ai": ["server room data center", "software engineer coding"],
+    "gemini": ["artificial intelligence server", "developer coding screen"],
+    "google": ["modern tech campus", "data center server"],
     "meta": ["smartphone social media", "modern tech office"],
+    "openai": ["server room data center", "futuristic computer screen"],
+    "anthropic": ["software engineer coding", "server room"],
+    "nvidia": ["computer microchip circuit", "data center server"],
+    "apple": ["smartphone technology", "modern tech store"],
+    "microsoft": ["modern office computer", "cloud server room"],
+    "tesla": ["electric car charging", "modern electric vehicle"],
+    "amazon": ["logistics warehouse", "cloud data center"],
+    "hacker": ["cybersecurity code", "dark computer screen"],
+    "cyber": ["cybersecurity network", "server room"],
+    "code": ["software developer coding", "computer monitor code"],
     "data center": ["data center server", "fiber optic cables"],
-    "playstation": ["video game controller", "gaming setup"],
-    "sony": ["gaming console controller", "modern electronics"],
-    "ev": ["electric car charging", "modern electric vehicle"],
+    "bunker": ["underground concrete tunnel", "military bunker"],
+    "nuclear": ["nuclear power plant", "underground facility"],
     "gold": ["gold bullion", "financial trading"],
+    "silver": ["silver bullion", "financial market"],
+    "stocks": ["stock market chart", "financial trading floor"],
+    "market": ["stock market trading", "city financial district"],
+    "economy": ["financial district skyline", "shipping port cargo"],
+    "export": ["cargo ship container port", "freight shipping"],
+    "currency": ["banknotes money", "foreign exchange"],
+    "rupiah": ["jakarta skyline", "currency banknotes"],
+    "congress": ["capitol building washington", "government hearing"],
+    "senate": ["capitol building", "government chamber"],
+    "hearing": ["government hearing room", "microphone podium"],
+    "ev": ["electric car charging", "modern electric vehicle"],
+    "chip": ["semiconductor microchip", "circuit board"],
+    "semiconductor": ["semiconductor wafer", "cleanroom lab"],
     "china": ["shanghai skyline", "factory manufacturing"],
-    "cybersecurity": ["cybersecurity code", "server room"],
+    "europe": ["european parliament", "brussels skyline"],
+    "finland": ["helsinki skyline", "nordic winter city"],
+    "oil": ["oil refinery", "offshore oil rig"],
+    "energy": ["solar power plant", "wind turbines"],
+    "football": ["soccer stadium", "football pitch"],
+    "premier league": ["soccer stadium", "football match"],
+    "space": ["rocket launch", "satellite earth orbit"],
+    "airport": ["airport terminal", "commercial airplane"],
+}
+CATEGORY_VISUAL_MAP: Dict[str, List[str]] = {
+    "tech": ["modern tech office", "data center server"],
+    "ai": ["server room data center", "software engineer coding"],
+    "business": ["financial district skyline", "stock market chart"],
+    "economy": ["cargo ship port", "financial trading"],
+    "finance": ["stock market trading", "banknotes money"],
+    "world": ["diplomatic summit", "city skyline aerial"],
+    "geopolitics": ["government building", "world map globe"],
+    "science": ["research laboratory", "modern telescope"],
+    "sports": ["sports stadium", "athlete training"],
+}
+GENERIC_STOPWORDS = {
+    "the", "and", "for", "with", "from", "that", "this", "over", "into", "about",
+    "made", "says", "public", "building", "change", "color", "order", "orders",
+    "local", "state", "faces", "leads", "steps", "force", "forces", "money",
+    "world", "global", "report", "shows", "makes", "could", "after", "under",
+    "first", "years", "million", "billion", "inside", "secret", "steal",
+    "steals", "allow", "allows", "sharp", "today", "news", "two", "new",
 }
 PREFERRED_DM_CHANNELS = {"news", "tech", "school", "auto"}
+
+
+def extract_clean_visual_queries(article: Dict[str, Any]) -> List[str]:
+    """Return 3-4 clean 2-3 word visual queries from ENTITY_VISUAL_MAP + CATEGORY_VISUAL_MAP (never raw headlines)."""
+    title_low = str(article.get("title") or "").lower()
+    queries: List[str] = []
+    for ent, ql in ENTITY_VISUAL_MAP.items():
+        if re.search(rf"\b{re.escape(ent)}\b", title_low):
+            queries.extend(ql)
+    cat = str(article.get("category") or "").strip().lower()
+    for ckey, ql in CATEGORY_VISUAL_MAP.items():
+        if ckey in cat:
+            queries.extend(ql)
+            break
+    if not queries:
+        queries.extend(["city skyline modern", "editorial newsroom"])
+    return list(dict.fromkeys(queries))[:4]
 
 
 def _is_blocked_url(url: str) -> bool:
@@ -78,16 +145,13 @@ def title_matches_article(video_title: str, article_title: str) -> bool:
     if any(w in vt_low for w in SLOP_TITLE_WORDS):
         return False
     at_low = (article_title or "").lower()
-    vt_tokens = set(re.findall(r"[a-z0-9]{3,}", vt_low))
-    at_tokens = {
-        w
-        for w in re.findall(r"[a-z0-9]{3,}", at_low)
-        if w not in {"the", "and", "for", "with", "from", "that", "this", "over", "into", "about", "made", "says"}
-    }
+    vt_tokens = set(re.findall(r"[a-z0-9]{3,}", vt_low)) - GENERIC_STOPWORDS
+    at_tokens = set(re.findall(r"[a-z0-9]{3,}", at_low)) - GENERIC_STOPWORDS
     for brand in COMPETING_BRANDS:
         if brand in vt_tokens and brand not in at_tokens:
             return False
-    return len(vt_tokens & at_tokens) >= 1
+    needed = len(at_tokens) if len(at_tokens) <= 2 else 2
+    return len(vt_tokens & at_tokens) >= max(1, needed)
 
 
 def is_chat_or_doc_screenshot(rgb: Image.Image) -> bool:
@@ -126,14 +190,33 @@ def clip_has_real_motion(mp4_path: Path, min_delta: float = 2.0) -> bool:
 
 
 def _extract_thumb(mp4_path: Path, thumb_jpg: Path) -> bool:
+    for seek in ("2.5", "1.2"):
+        try:
+            subprocess.run(
+                ["ffmpeg", "-y", "-ss", seek, "-i", str(mp4_path), "-vframes", "1", "-q:v", "3", str(thumb_jpg)],
+                check=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            if thumb_jpg.exists() and thumb_jpg.stat().st_size > 2000:
+                return True
+        except Exception:
+            continue
+    return False
+
+
+def _thumb_is_clean(thumb_path: Path) -> bool:
+    """Reject near-black fade-in frames, tiny thumbnails, or chat/doc screenshots."""
     try:
-        subprocess.run(
-            ["ffmpeg", "-y", "-ss", "1.5", "-i", str(mp4_path), "-vframes", "1", "-q:v", "3", str(thumb_jpg)],
-            check=True,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        return thumb_jpg.exists()
+        with Image.open(thumb_path) as im:
+            rgb = im.convert("RGB")
+            w, h = rgb.size
+            if w < 480 or h < 270 or is_chat_or_doc_screenshot(rgb):
+                return False
+            st = ImageStat.Stat(rgb)
+            if (sum(st.mean) / 3.0) < 24.0 or (sum(st.stddev) / 3.0) < 18.0:
+                return False
+        return True
     except Exception:
         return False
 
@@ -279,13 +362,15 @@ def prescan_articles_by_footage(articles: List[Dict[str, Any]], max_scan: int = 
         for blk in art.get("body_blocks") or []:
             if isinstance(blk, dict) and blk.get("type") == "inline_image":
                 _add(str(blk.get("url") or ""))
-        for u in _quick_bing_photos(f"{short_q} news", count=10):
+        vis_qs = extract_clean_visual_queries(art)
+        for u in _quick_bing_photos(short_q, count=10) + _quick_bing_photos(vis_qs[0], count=8):
             _add(u)
 
         dm_news_bonus = sum(
             2 for h in dm_hits if str(h.get("channel") or "").lower() in PREFERRED_DM_CHANNELS
         )
-        score = (len(dm_hits) * 5) + dm_news_bonus + min(len(photo_urls), 12) + (2 if hero_ok else 0)
+        ent_bonus = 8 if any(re.search(rf"\b{re.escape(ent)}\b", title.lower()) for ent in ENTITY_VISUAL_MAP) else 0
+        score = (len(dm_hits) * 5) + dm_news_bonus + ent_bonus + min(len(photo_urls), 12) + (2 if hero_ok else 0)
         art["_prescan"] = {"score": score, "dm_hits": dm_hits, "photo_urls": photo_urls}
         return art
 
@@ -359,7 +444,7 @@ def harvest_3tier_candidates(
             )
             raw.unlink(missing_ok=True)
             thumb = work_dir / f"thumb_t1_{dm_id}.jpg"
-            if out_mp4.exists() and clip_has_real_motion(out_mp4) and _extract_thumb(out_mp4, thumb):
+            if out_mp4.exists() and clip_has_real_motion(out_mp4) and _extract_thumb(out_mp4, thumb) and _thumb_is_clean(thumb):
                 fx, framing = analyze_visual_framing(thumb)
                 bg_name = f"bg_t1_{dm_id}.jpg"
                 bg_ok = _make_blurred_backdrop(thumb, job_assets_dir / bg_name)
@@ -390,12 +475,12 @@ def harvest_3tier_candidates(
             _add_u(str(blk.get("url") or ""))
     for u in _scrape_source_og_images(article):
         _add_u(u)
-    for q in [" ".join(clean_q.split()[:5]) + " news", *(intents[:2])]:
+    for q in [" ".join(clean_q.split()[:5]), *(extract_clean_visual_queries(article)[:2])]:
         for u in _quick_bing_photos(q, count=10):
             _add_u(u)
 
     seen_hashes: set = set()
-    for idx, u in enumerate(photo_urls[:22]):
+    for idx, u in enumerate(photo_urls[:30]):
         fname = f"t2_{idx}.jpg"
         dest = job_assets_dir / fname
         try:
@@ -432,20 +517,15 @@ def harvest_3tier_candidates(
                 "backdropSrc": f"job_assets/{job_id}/{bg_name}" if bg_ok else "",
                 "thumb": dest, "focusX": fx, "framing": framing,
             })
-            if len([c for c in candidates if c["tier"] == "T2-IMG"]) >= 12:
+            if len([c for c in candidates if c["tier"] == "T2-IMG"]) >= 14:
                 break
         except Exception:
             dest.with_suffix(".raw").unlink(missing_ok=True)
 
-    # Tier 3: Pixabay HD motion fallback if < 12 candidates or 0 real videos
+    # Tier 3: Pixabay HD motion fallback using clean entity/category queries (NEVER raw headlines)
     t1_count = len([c for c in candidates if c["tier"] == "T1-VID"])
-    if pixabay_key and (len(candidates) < 12 or t1_count == 0):
-        px_queries = list(
-            dict.fromkeys(
-                [q for ent, ql in ENTITY_VISUAL_MAP.items() if re.search(rf"\b{re.escape(ent)}\b", article_title.lower()) for q in ql]
-                + intents[:2]
-            )
-        )
+    if pixabay_key and (len(candidates) < 20 or t1_count < 2):
+        px_queries = extract_clean_visual_queries(article)[:3]
         seen_ids = set()
         for q in px_queries[:3]:
             try:
@@ -483,7 +563,7 @@ def harvest_3tier_candidates(
                     )
                     raw_mp4.unlink(missing_ok=True)
                     thumb = work_dir / f"thumb_t3_{h['id']}.jpg"
-                    if out_mp4.exists() and clip_has_real_motion(out_mp4) and _extract_thumb(out_mp4, thumb):
+                    if out_mp4.exists() and clip_has_real_motion(out_mp4) and _extract_thumb(out_mp4, thumb) and _thumb_is_clean(thumb):
                         fx, framing = analyze_visual_framing(thumb)
                         bg_name = f"bg_t3_{h['id']}.jpg"
                         bg_ok = _make_blurred_backdrop(thumb, job_assets_dir / bg_name)
@@ -493,14 +573,14 @@ def harvest_3tier_candidates(
                             "backdropSrc": f"job_assets/{job_id}/{bg_name}" if bg_ok else "",
                             "thumb": thumb, "focusX": fx, "framing": framing,
                         })
-                        if len(candidates) >= 16:
+                        if len(candidates) >= 22:
                             break
             except Exception:
                 continue
 
     tier_order = {"T1-VID": 0, "T2-IMG": 1, "T3-PIX": 2}
     candidates.sort(key=lambda c: tier_order.get(c["tier"], 9))
-    return candidates[:16]
+    return candidates[:22]
 
 
 def catalog_clean_candidates(
@@ -512,23 +592,23 @@ def catalog_clean_candidates(
     import cv2  # type: ignore
     import numpy as np  # type: ignore
 
-    if len(candidates) < 6:
+    if len(candidates) < 5:
         return [], f"too_few_candidates:{len(candidates)}"
 
     tiles: List[np.ndarray] = []
     for idx, c in enumerate(candidates):
         img = cv2.imread(str(c["thumb"]))
         if img is None:
-            img = np.zeros((202, 360, 3), dtype=np.uint8)
-        tile = cv2.resize(img, (360, 202))
-        cv2.rectangle(tile, (0, 0), (155, 28), (11, 13, 18), -1)
-        cv2.putText(tile, f"[{idx + 1}] {c['tier']}", (6, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (250, 204, 21), 2)
+            img = np.zeros((180, 320, 3), dtype=np.uint8)
+        tile = cv2.resize(img, (320, 180))
+        cv2.rectangle(tile, (0, 0), (145, 26), (11, 13, 18), -1)
+        cv2.putText(tile, f"[{idx + 1}] {c['tier']}", (6, 19), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (250, 204, 21), 2)
         tiles.append(tile)
 
     cols = 4
     rows_n = (len(tiles) + cols - 1) // cols
     while len(tiles) < rows_n * cols:
-        tiles.append(np.zeros((202, 360, 3), dtype=np.uint8))
+        tiles.append(np.zeros((180, 320, 3), dtype=np.uint8))
     sheet = np.vstack([np.hstack(tiles[r * cols : (r + 1) * cols]) for r in range(rows_n)])
     sheet_path = work_dir / "pre_curation_sheet.jpg"
     cv2.imwrite(str(sheet_path), sheet, [cv2.IMWRITE_JPEG_QUALITY, 90])
@@ -571,7 +651,7 @@ def catalog_clean_candidates(
         cand["focusX"] = cv_fx if cv_fx != 0.5 else round(vis_fx, 3)
         clean_list.append(cand)
 
-    if len(clean_list) < 6:
+    if len(clean_list) < 5:
         return [], f"too_few_clean_tiles:{len(clean_list)}"
     return clean_list, tag
 

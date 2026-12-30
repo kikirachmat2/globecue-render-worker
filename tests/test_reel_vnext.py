@@ -14,7 +14,13 @@ from engine.reel_vnext import (
     write_footage_matched_script,
     zura_final_video_curator,
 )
-from engine.visual_researcher import _is_blocked_url, prescan_articles_by_footage, title_matches_article
+from engine.visual_researcher import (
+    _is_blocked_url,
+    _thumb_is_clean,
+    extract_clean_visual_queries,
+    prescan_articles_by_footage,
+    title_matches_article,
+)
 
 
 def test_title_matches_article_blocks_competing_and_non_latin():
@@ -23,6 +29,23 @@ def test_title_matches_article_blocks_competing_and_non_latin():
     assert title_matches_article("Apple AI chief steps down amid reorganization", art) is False
     assert title_matches_article("Meta AI പ്രമുഖൻ പറഞ്ഞത്", art) is False
     assert title_matches_article("Our Pookie CM reaction shorts", art) is False
+    assert title_matches_article("Public building color order in city", "Tamil Nadu orders color change for public building") is False
+
+
+def test_extract_clean_visual_queries_avoids_raw_headline():
+    art = {"title": "Hackers steal secret code from Google Gemini AI models", "category": "tech"}
+    qs = extract_clean_visual_queries(art)
+    assert len(qs) >= 2
+    assert all(len(q.split()) <= 4 for q in qs)
+    assert "Hackers steal secret code" not in qs[0]
+
+
+def test_thumb_is_clean_rejects_near_black_frame(tmp_path: Path):
+    from PIL import Image
+
+    dark = tmp_path / "dark.jpg"
+    Image.new("RGB", (640, 360), (5, 5, 5)).save(dark)
+    assert _thumb_is_clean(dark) is False
 
 
 def test_blocked_domains_rejects_adobe_ftcdn_and_png():

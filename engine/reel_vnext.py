@@ -27,6 +27,7 @@ from engine.llm_client import call_text_json, call_vision_json  # noqa: E402
 from engine.reel_queue import delete_objects, load_queue, make_title_hash, save_queue, sha256_file, upload_file  # noqa: E402
 from engine.visual_researcher import (  # noqa: E402
     catalog_clean_candidates,
+    extract_clean_visual_queries,
     harvest_3tier_candidates,
     prescan_articles_by_footage,
 )
@@ -88,7 +89,7 @@ def write_footage_matched_script(
 
     prompt = (
         "You are a senior Vox / Morning Brew vertical video journalist.\n"
-        "Write an engaging 7-to-8 beat spoken script (100-120 words TOTAL, ~13-15 words per beat) for a 42-50s 9:16 news reel.\n"
+        "Write EXACTLY 7 beats (or 6 if fewer than 7 verified visuals are available), 95-120 words TOTAL (~13-15 words per beat), for a 40-50s 9:16 news reel.\n"
         "CRITICAL RULES:\n"
         "1. Strictly ground EVERY fact, number, and name in PROVIDED FACTS (zero hallucination).\n"
         "2. Beat 1: Sharp curiosity hook (no 'Did you know', no 'Breaking news').\n"
@@ -115,7 +116,7 @@ def write_footage_matched_script(
         if not isinstance(item, dict):
             continue
         nar = AI_CLICHE_RE.sub("", _clean_text(str(item.get("narration") or ""))).strip()
-        if not nar or any(_jaccard(nar, s) >= 0.50 for s in seen_nar):
+        if not nar or any(_jaccard(nar, s) >= 0.68 for s in seen_nar):
             continue
         tid = int(item.get("tile_id") or 0)
         cand = by_tid.get(tid) if tid not in used_tids else None
@@ -138,7 +139,7 @@ def write_footage_matched_script(
             "durationInFrames": 90,
         })
 
-    if len(beats) < 6:
+    if len(beats) < 5:
         return None, f"too_few_unique_beats:{len(beats)}"
 
     unused_pool = [c for c in clean_candidates if int(c["tile_id"]) not in used_tids]
@@ -364,7 +365,7 @@ def run_v3_qc(final_mp4: Path, beats: List[Dict[str, Any]], captions: List[Dict[
     finally:
         cap.release()
 
-    if len(tiles) >= 6:
+    if len(tiles) >= 5:
         cols = 4 if len(tiles) <= 8 else 5
         while len(tiles) < cols * 2:
             tiles.append(tiles[-1].copy())
@@ -442,7 +443,7 @@ def _process_single_article(
 
     try:
         candidates = harvest_3tier_candidates(
-            article, [title], pixabay_key, work_dir, job_assets_dir, job_id, prescan=article.get("_prescan")
+            article, extract_clean_visual_queries(article), pixabay_key, work_dir, job_assets_dir, job_id, prescan=article.get("_prescan")
         )
         clean_candidates, cat_tag = catalog_clean_candidates(candidates, title, work_dir)
         if not clean_candidates:
