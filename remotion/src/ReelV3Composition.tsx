@@ -60,6 +60,7 @@ export const ReelV3Composition: React.FC<ReelV3Props> = ({
   title,
   sourceLine,
   audioSrc,
+  stampStartFrame,
   stampEndFrame,
   beats,
   captions,
@@ -80,6 +81,7 @@ export const ReelV3Composition: React.FC<ReelV3Props> = ({
       <YellowStampLowerThird
         title={title}
         sourceLine={sourceLine}
+        stampStartFrame={stampStartFrame}
         stampEndFrame={stampEndFrame}
       />
       <CenteredSubtitles captions={captions} />

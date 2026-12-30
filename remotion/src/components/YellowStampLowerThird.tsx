@@ -5,23 +5,26 @@ import { FONT_DISPLAY, FONT_MONO } from "../fonts";
 export const YellowStampLowerThird: React.FC<{
   title: string;
   sourceLine: string;
+  stampStartFrame: number;
   stampEndFrame: number;
-}> = ({ title, sourceLine, stampEndFrame }) => {
+}> = ({ title, sourceLine, stampStartFrame, stampEndFrame }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
 
-  if (frame > stampEndFrame + 2) {
+  if (frame < stampStartFrame || frame > stampEndFrame + 2) {
     return null;
   }
 
+  const localFrame = frame - stampStartFrame;
+
   // Smooth clip-path wipe-in from left + spring settle
   const enterProgress = spring({
-    frame,
+    frame: localFrame,
     fps,
     config: { damping: 16, stiffness: 135 },
   });
   const wipeRightPct = interpolate(enterProgress, [0, 1], [100, 0]);
-  const textOpacity = interpolate(frame, [4, 14], [0, 1], {
+  const textOpacity = interpolate(localFrame, [4, 14], [0, 1], {
     extrapolateLeft: "clamp",
     extrapolateRight: "clamp",
   });

@@ -25,6 +25,7 @@ export type ReelV3Props = {
   totalFrames: number;
   fps: number;
   audioSrc: string;
+  stampStartFrame: number;
   stampEndFrame: number;
   beats: BeatItem[];
   captions: CaptionPhrase[];

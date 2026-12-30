@@ -10,7 +10,8 @@ const defaultProps: ReelV3Props = {
   totalFrames: 180,
   fps: 30,
   audioSrc: "",
-  stampEndFrame: 180,
+  stampStartFrame: 120,
+  stampEndFrame: 300,
   beats: [
     {
       id: "b1",

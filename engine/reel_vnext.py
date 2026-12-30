@@ -319,17 +319,18 @@ def main(argv: Optional[List[str]] = None) -> int:
         hero_rel = f"job_assets/{job_id}/hero.jpg"
 
         clip_rels: List[str] = []
-        for idx, c in enumerate(found["clips"][:5]):
+        for idx, c in enumerate(found["clips"][:8]):
             out_mp4 = job_assets_dir / f"clip_{idx}.mp4"
             if download_and_prepare_clip(c["url"], work_dir / f"raw_clip_{idx}.mp4", out_mp4):
                 clip_rels.append(f"job_assets/{job_id}/clip_{idx}.mp4")
+            if len(clip_rels) >= 6:
+                break
         if len(clip_rels) < 3:
             print(json.dumps({"status": "CLIP_PREP_FAILED", "slug": slug, "count": len(clip_rels)}))
             return 1
 
         beats = build_yellow_stamp_beats(article, clip_rels, hero_rel)
         total_frames, audio_rel, captions = synthesize_editorial_audio(beats, work_dir, job_assets_dir, job_id)
-        stamp_end_frame = sum(int(b["durationInFrames"]) for b in beats[:3])
 
         props = {
             "title": title,
@@ -337,7 +338,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             "totalFrames": total_frames,
             "fps": FPS,
             "audioSrc": audio_rel,
-            "stampEndFrame": stamp_end_frame,
+            "stampStartFrame": 120,
+            "stampEndFrame": 300,
             "beats": beats,
             "captions": captions,
         }

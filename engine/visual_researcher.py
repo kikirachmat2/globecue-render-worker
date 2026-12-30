@@ -206,7 +206,31 @@ def download_and_prepare_clip(url: str, raw_mp4: Path, out_mp4: Path, target_w: 
             stderr=subprocess.DEVNULL,
         )
         raw_mp4.unlink(missing_ok=True)
-        return out_mp4.exists() and out_mp4.stat().st_size > 20_000
+        if not (out_mp4.exists() and out_mp4.stat().st_size > 20_000):
+            return False
+        return clip_has_real_motion(out_mp4)
     except Exception:
         raw_mp4.unlink(missing_ok=True)
         return False
+
+
+def clip_has_real_motion(mp4_path: Path, min_delta: float = 2.2) -> bool:
+    """Reject static-camera clips by checking frame-to-frame pixel delta via OpenCV."""
+    try:
+        import cv2  # type: ignore
+        import numpy as np  # type: ignore
+
+        cap = cv2.VideoCapture(str(mp4_path))
+        frames = []
+        for f_idx in (30, 105, 180):
+            cap.set(cv2.CAP_PROP_POS_FRAMES, f_idx)
+            ok, img = cap.read()
+            if ok and img is not None:
+                frames.append(cv2.resize(img, (160, 284)))
+        cap.release()
+        if len(frames) < 2:
+            return True
+        deltas = [float(np.mean(cv2.absdiff(frames[i], frames[i + 1]))) for i in range(len(frames) - 1)]
+        return max(deltas) >= min_delta
+    except Exception:
+        return True

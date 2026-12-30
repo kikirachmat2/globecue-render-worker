@@ -28,6 +28,7 @@ export const CoverV3Composition: React.FC<ReelV3Props> = ({
       <YellowStampLowerThird
         title={title}
         sourceLine={sourceLine}
+        stampStartFrame={0}
         stampEndFrame={999}
       />
     </AbsoluteFill>
