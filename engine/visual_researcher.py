@@ -157,6 +157,11 @@ def download_and_normalize_image(url: str, dest_jpg: Path, seen_hashes: Optional
             if w < 500 or h < 320:
                 raw.unlink(missing_ok=True)
                 return False
+            from PIL import ImageStat
+            st = ImageStat.Stat(rgb)
+            if (sum(st.mean) / 3.0) < 22.0 or (sum(st.stddev) / 3.0) < 14.0:
+                raw.unlink(missing_ok=True)
+                return False
             if max(w, h) > 1920:
                 rgb.thumbnail((1920, 1920), Image.Resampling.LANCZOS)
             rgb.save(dest_jpg, format="JPEG", quality=92, optimize=True)
