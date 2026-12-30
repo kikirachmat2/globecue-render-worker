@@ -104,11 +104,27 @@ def collect_article_photo_urls(article: Dict[str, Any], serper_key: str, target_
                 _add(u)
                 if len(urls) >= target_count:
                     return urls
-    if title and len(urls) < 8:
-        for u in _wikimedia_image_search(" ".join(title.split()[:4]), limit=15):
-            _add(u)
-            if len(urls) >= target_count:
-                return urls
+    if title and len(urls) < 10:
+        for wq in (" ".join(title.split()[:4]), " ".join(title.split()[:2])):
+            for u in _wikimedia_image_search(wq, limit=15):
+                _add(u)
+                if len(urls) >= target_count:
+                    return urls
+    if title and len(urls) < 10:
+        try:
+            br = requests.get(
+                "https://www.bing.com/images/async",
+                params={"q": " ".join(title.split()[:5]), "first": "1", "count": "25", "adlt": "strict"},
+                headers={"User-Agent": BROWSER_UA},
+                timeout=12,
+            )
+            if br.status_code == 200:
+                for m in re.findall(r'murl&quot;:&quot;(https://[^&]+?)&quot;', br.text):
+                    _add(m)
+                    if len(urls) >= target_count:
+                        return urls
+        except requests.RequestException:
+            pass
     return urls[:target_count]
 
 

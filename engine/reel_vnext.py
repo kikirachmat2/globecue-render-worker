@@ -348,7 +348,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 photo_rels.append(f"job_assets/{job_id}/photo_{idx}.jpg")
             if len(photo_rels) >= 14:
                 break
-        if len(photo_rels) < 5:
+        if len(photo_rels) < 3:
             print(json.dumps({"status": "PHOTO_PREP_FAILED", "slug": slug, "count": len(photo_rels)}))
             return 1
 
