@@ -179,3 +179,37 @@ def test_chunk_caption_words_avoids_one_word_orphan():
     words = [("One", 0.0, 0.2), ("two", 0.2, 0.4), ("three", 0.4, 0.6), ("four", 0.6, 0.8), ("five?", 0.8, 1.0)]
     phrases = _chunk_caption_words(words, cursor_sec=0.0)
     assert [len(p["words"]) for p in phrases] == [3, 2]
+
+
+def test_select_bgm_mood_and_beat1_moving_video_enforcement():
+    from engine.audio_studio import select_bgm_mood
+
+    assert select_bgm_mood("world", "Nuclear bunkers in Finland") == "tense"
+    assert select_bgm_mood("tech", "Google Gemini AI update") == "tech"
+    assert select_bgm_mood("business", "Central bank rates") == "editorial"
+
+    art = {"title": "Test Story", "standfirst": "Facts about global tech growth in 2026."}
+    clean = [
+        {"tile_id": 1, "tier": "T2-IMG", "kind": "photo", "src": "p1.jpg", "backdropSrc": "bg1.jpg", "summary": "photo 1"},
+        {"tile_id": 2, "tier": "T1-VID", "kind": "video", "src": "v2.mp4", "backdropSrc": "bg2.jpg", "summary": "video 2"},
+        {"tile_id": 3, "tier": "T2-IMG", "kind": "photo", "src": "p3.jpg", "backdropSrc": "bg3.jpg", "summary": "photo 3"},
+        {"tile_id": 4, "tier": "T2-IMG", "kind": "photo", "src": "p4.jpg", "backdropSrc": "bg4.jpg", "summary": "photo 4"},
+        {"tile_id": 5, "tier": "T2-IMG", "kind": "photo", "src": "p5.jpg", "backdropSrc": "bg5.jpg", "summary": "photo 5"},
+    ]
+    fake_llm = {
+        "stamp_title": "TECH SHIFT",
+        "topic_tag": "Tech News",
+        "yt_tags": ["Tech", "Shorts"],
+        "beats": [
+            {"narration": "Semiconductor fabs in Taiwan expanded capacity by forty percent.", "tile_id": 1},
+            {"narration": "European regulators fined three cloud providers over data lock-in.", "tile_id": 2},
+            {"narration": "Battery prices dropped sharply across major Asian supply chains.", "tile_id": 3},
+            {"narration": "Open-weight models now power half of startup prototypes.", "tile_id": 4},
+            {"narration": "Could regional energy bottlenecks slow down the next wave?", "tile_id": 5},
+        ],
+    }
+    with patch("engine.reel_vnext.call_text_json", return_value=(fake_llm, "groq:gpt-oss-120b")):
+        pkg, _ = write_footage_matched_script(art, clean)
+    assert pkg is not None
+    assert pkg["beats"][0]["kind"] == "video"
+    assert pkg["topic_tag"] == "Tech News"

@@ -84,20 +84,50 @@ def _chunk_caption_words(
     ]
 
 
-def _generate_editorial_bgm(duration_sec: float, out_wav: Path) -> None:
-    """Generate 100% original Content-ID-free bright editorial marimba/Rhodes pulse (104 BPM)."""
+def select_bgm_mood(category: str, title: str) -> str:
+    """Select procedural BGM mood ('tense' | 'tech' | 'editorial') from article category/title."""
+    txt = f"{category} {title}".lower()
+    if re.search(r"\b(geopolitics|world|security|defense|nuclear|war|missile|cyber|hack|bunker|military|conflict|sanction)\b", txt):
+        return "tense"
+    if re.search(r"\b(tech|ai|science|space|chip|semiconductor|google|meta|openai|nvidia|apple|software|robot)\b", txt):
+        return "tech"
+    return "editorial"
+
+
+def _generate_editorial_bgm(duration_sec: float, out_wav: Path, mood: str = "editorial") -> None:
+    """Generate 100% original Content-ID-free procedural BGM matched to story mood."""
     import numpy as np  # type: ignore
     import soundfile as sf  # type: ignore
 
     n_samples = int(math.ceil(duration_sec * SR))
-    t = np.arange(n_samples, dtype=np.float64) / SR
-    beat_dur = 60.0 / 104.0  # 104 BPM
-    chords = [
-        (261.63, 329.63, 392.00, 493.88),  # Cmaj7
-        (220.00, 261.63, 329.63, 392.00),  # Am7
-        (174.61, 220.00, 261.63, 329.63),  # Fmaj7
-        (196.00, 246.94, 293.66, 392.00),  # G6
-    ]
+    if mood == "tense":
+        bpm = 96.0
+        chords = [
+            (220.00, 261.63, 329.63, 392.00),  # Am7
+            (174.61, 220.00, 261.63, 329.63),  # Fmaj7
+            (146.83, 174.61, 220.00, 261.63),  # Dm7
+            (164.81, 207.65, 246.94, 293.66),  # E7
+        ]
+        decay = 9.0
+    elif mood == "tech":
+        bpm = 108.0
+        chords = [
+            (261.63, 329.63, 392.00, 587.33),  # Cmaj9
+            (164.81, 196.00, 246.94, 293.66),  # Em7
+            (220.00, 261.63, 329.63, 493.88),  # Am9
+            (196.00, 246.94, 293.66, 392.00),  # G6
+        ]
+        decay = 8.0
+    else:
+        bpm = 104.0
+        chords = [
+            (261.63, 329.63, 392.00, 493.88),  # Cmaj7
+            (220.00, 261.63, 329.63, 392.00),  # Am7
+            (174.61, 220.00, 261.63, 329.63),  # Fmaj7
+            (196.00, 246.94, 293.66, 392.00),  # G6
+        ]
+        decay = 7.5
+    beat_dur = 60.0 / bpm
     audio = np.zeros(n_samples, dtype=np.float64)
     step_dur = beat_dur / 2.0  # 8th-note pulse
     total_steps = int(duration_sec / step_dur) + 1
@@ -109,7 +139,7 @@ def _generate_editorial_bgm(duration_sec: float, out_wav: Path) -> None:
         lt = np.arange(s_len, dtype=np.float64) / SR
         chord = chords[(step // 8) % len(chords)]
         note = chord[step % 4]
-        env = np.exp(-lt * 7.5) * (1.0 - np.exp(-lt * 180.0))
+        env = np.exp(-lt * decay) * (1.0 - np.exp(-lt * 180.0))
         tone = 0.55 * np.sin(2 * np.pi * note * lt) + 0.25 * np.sin(4 * np.pi * note * lt)
         audio[s_start : s_start + s_len] += tone * env * 0.22
         if step % 4 == 0:
@@ -208,14 +238,15 @@ def synthesize_editorial_audio(
     work_dir: Path,
     job_assets_dir: Path,
     job_id: str,
+    mood: str = "editorial",
 ) -> Tuple[int, str, List[Dict[str, Any]]]:
     """Synthesize female broadcast voice + procedural BGM + micro-SFX -> mastered audio_master.m4a."""
     sfx_bank = _generate_sfx_bank(work_dir)
     kokoro = None
 
-    gap_sec = 0.08
-    intro_pad = 0.12
-    tail_pad = 0.35
+    gap_sec = 0.06
+    intro_pad = 0.10
+    tail_pad = 0.12
 
     sil_gap = work_dir / "sil_gap.wav"
     sil_intro = work_dir / "sil_intro.wav"
@@ -312,7 +343,7 @@ def synthesize_editorial_audio(
     )
 
     bgm_wav = work_dir / "bgm.wav"
-    _generate_editorial_bgm(cursor_sec + 0.3, bgm_wav)
+    _generate_editorial_bgm(cursor_sec + 0.15, bgm_wav, mood=mood)
 
     # Mix voice + BGM (-23 dB) + micro-SFX (-16 dB) -> mastered AAC
     inputs = ["-i", str(voice_wav), "-i", str(bgm_wav)]

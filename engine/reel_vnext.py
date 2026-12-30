@@ -22,7 +22,7 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from engine.audio_studio import synthesize_editorial_audio  # noqa: E402
+from engine.audio_studio import select_bgm_mood, synthesize_editorial_audio  # noqa: E402
 from engine.llm_client import call_text_json, call_vision_json  # noqa: E402
 from engine.reel_queue import delete_objects, load_queue, make_title_hash, save_queue, sha256_file, upload_file  # noqa: E402
 from engine.visual_researcher import (  # noqa: E402
@@ -74,11 +74,26 @@ def _remotion_entry_and_assets_root() -> Tuple[str, Path]:
     return "src/index.ts", REMOTION_DIR / "public"
 
 
+def load_learning_profile(sb_url: str, sb_key: str, bucket: str) -> Dict[str, Any]:
+    """Load closed-loop AGI learning profile (reels/v2/reel_learning.json) if available."""
+    try:
+        r = requests.get(
+            f"{sb_url.rstrip('/')}/storage/v1/object/authenticated/{bucket}/reels/v2/reel_learning.json?t={int(time.time())}",
+            headers={"apikey": sb_key, "Authorization": f"Bearer {sb_key}", "Cache-Control": "no-cache"},
+            timeout=8,
+        )
+        if r.status_code == 200 and isinstance(r.json(), dict):
+            return r.json()
+    except (requests.RequestException, ValueError):
+        pass
+    return {}
+
+
 def write_footage_matched_script(
     article: Dict[str, Any],
     clean_candidates: List[Dict[str, Any]],
 ) -> Tuple[Optional[Dict[str, Any]], str]:
-    """1-Call Footage-Driven Scriptwriter: writes 7-8 beats matched 1:1 to VERIFIED clean tiles + captions."""
+    """1-Call Footage-Driven Scriptwriter: writes 8-9 snappy beats matched 1:1 to VERIFIED clean tiles + captions."""
     title = _clean_text(str(article.get("title") or ""))
     sents = _extract_sentences(article)
     facts_context = " ".join(sents[:10])[:2200]
@@ -89,22 +104,22 @@ def write_footage_matched_script(
 
     prompt = (
         "You are a senior Vox / Morning Brew vertical video journalist writing for an INTERNATIONAL English audience (US, UK, Europe, global).\n"
-        "Write EXACTLY 7 beats (or 6 if fewer than 7 verified visuals are available), 95-115 words TOTAL (~11-14 words per beat), for a 38-46s 9:16 news reel.\n"
+        "Write EXACTLY 8-9 snappy beats (or 7 if fewer than 8 verified visuals exist), 90-115 words TOTAL (~9-13 words per beat), for a brisk 34-44s 9:16 news reel.\n"
         "CRITICAL HOOK & RETENTION RULES:\n"
-        "1. BEAT 1 (0-3s PATTERN-INTERRUPT HOOK, strictly 8-12 words): Start immediately with a startling contrast, hidden mechanism, shocking number, or direct global stakes in the FIRST 5 WORDS (e.g. 'Finland hid an entire wartime city under its playgrounds.'). FORBIDDEN openers: 'Did you know', 'Breaking news', 'Today', 'Recently', 'According to', 'In a world', or passive geographic openers ('Beneath X lies...'). Prefer a T1-VID moving clip for Beat 1.\n"
-        "2. BEAT 2 (3-10s): Immediate concrete context while Yellow Stamp appears at 4s-10s.\n"
-        "3. BEATS 3-6 (10-35s): Fast active-voice escalation. Beat 4 MUST deliver a retention twist or global stakes ('Here is the twist...' / 'Why this hits global markets...'). Explain global relevance & convert local metrics/currencies to USD/global equivalents when helpful.\n"
-        "4. FINAL BEAT (35-43s): Specific opinion-splitting international debate question (8-12 words) that triggers comments (NEVER generic 'What do you think?').\n"
+        "1. BEAT 1 (0-3.5s PATTERN-INTERRUPT HOOK, strictly 8-11 words): Start immediately with a startling contrast, hidden mechanism, shocking number, or direct global stakes in the FIRST 5 WORDS. FORBIDDEN openers: 'Did you know', 'Breaking news', 'Today', 'Recently', 'According to', 'In a world', or passive geographic openers ('Beneath X lies...'). MUST use a T1-VID (or T3-PIX) moving clip if available.\n"
+        "2. BEAT 2 (3.5-10s): Immediate concrete context while Yellow Stamp appears at 4s-10s.\n"
+        "3. BEATS 3-7 (10-32s): Fast active-voice escalation (~3.5-4.5s per visual cut). Beat 4 MUST deliver a retention twist or global stakes. Explain global relevance & convert local metrics/currencies to USD/global equivalents when helpful.\n"
+        "4. FINAL BEAT (Peak-End Rule): Place the 2nd strongest visual on the final beat and end with EITHER a sharp opinion-splitting international debate question (8-11 words) OR a seamless loop bridge back to Beat 1.\n"
         "5. Ground EVERY fact, number, and name in PROVIDED FACTS (zero hallucination). Zero repetition, NO em-dashes, NO AI clichés.\n"
-        "6. Match EACH beat to 1 UNIQUE `tile_id` from VERIFIED VISUALS below (prioritize T1-VID > T2-IMG > T3-PIX, NEVER reuse a tile_id) so narration matches what is on screen.\n"
-        "7. Also write `stamp_title` (6-9 words, max 52 chars) and platform-native `captions`:\n"
+        "6. Match EACH beat to 1 UNIQUE `tile_id` from VERIFIED VISUALS below (prioritize T1-VID > T2-IMG > T3-PIX, NEVER reuse a tile_id).\n"
+        "7. Also output `stamp_title` (6-9 words, max 52 chars), `topic_tag` (1-2 word Threads topic, e.g. 'Global Security'), `yt_tags` (6-8 SEO tags list), and platform-native `captions`:\n"
         "   - instagram: hook + question + 4 tight global hashtags\n"
         "   - facebook: 2 punchy lines + question + 3 hashtags\n"
         "   - threads: 1 sharp conversational take + debate question (ZERO hashtags)\n"
         "   - youtube: 2-3 SEO-rich sentences for Shorts discovery\n"
         "   - telegram: 1-2 crisp editorial takeaway lines (ZERO hashtags)\n"
         "Return ONLY JSON:\n"
-        "{\"stamp_title\": \"...\", \"beats\": [{\"narration\": \"...\", \"tile_id\": 1}], "
+        "{\"stamp_title\": \"...\", \"topic_tag\": \"...\", \"yt_tags\": [\"...\"], \"beats\": [{\"narration\": \"...\", \"tile_id\": 1}], "
         "\"captions\": {\"instagram\": \"...\", \"facebook\": \"...\", \"threads\": \"...\", \"youtube\": \"...\", \"telegram\": \"...\"}}\n\n"
         f"HEADLINE: {title}\nFACTS: {facts_context}\n\nVERIFIED VISUALS:\n{tile_lines}"
     )
@@ -147,12 +162,34 @@ def write_footage_matched_script(
     if len(beats) < 5:
         return None, f"too_few_unique_beats:{len(beats)}"
 
+    # Deterministically enforce a moving video clip on Beat 1 (0-3.5s hook) if any clean video exists
     unused_pool = [c for c in clean_candidates if int(c["tile_id"]) not in used_tids]
+    if beats[0]["kind"] != "video":
+        vid_idx = next((i for i, b in enumerate(beats[1:], 1) if b["kind"] == "video"), None)
+        if vid_idx is not None:
+            for k in ("kind", "src", "backdropSrc", "framing", "focusX"):
+                beats[0][k], beats[vid_idx][k] = beats[vid_idx][k], beats[0][k]
+        else:
+            uv_idx = next((i for i, c in enumerate(unused_pool) if c["kind"] == "video"), None)
+            if uv_idx is not None:
+                vc = unused_pool.pop(uv_idx)
+                beats[0].update({
+                    "kind": vc["kind"],
+                    "src": vc["src"],
+                    "backdropSrc": vc.get("backdropSrc", ""),
+                    "framing": vc.get("framing", "full_bleed"),
+                    "focusX": float(vc.get("focusX") or 0.5),
+                })
+
     stamp_title = _clean_text(str(res.get("stamp_title") or title))[:64]
     captions = res.get("captions") if isinstance(res.get("captions"), dict) else {}
+    topic_tag = _clean_text(str(res.get("topic_tag") or ""))[:40]
+    yt_tags = [str(t).strip()[:30] for t in (res.get("yt_tags") or []) if str(t).strip()][:10]
     return {
         "stamp_title": stamp_title or title[:64],
-        "beats": beats[:8],
+        "topic_tag": topic_tag,
+        "yt_tags": yt_tags,
+        "beats": beats[:9],
         "unused_pool": unused_pool,
         "captions": captions,
         "facts_context": facts_context,
@@ -469,7 +506,8 @@ def _process_single_article(
         unused_pool = script_pkg["unused_pool"]
         facts_context = script_pkg["facts_context"]
 
-        total_frames, audio_rel, captions = synthesize_editorial_audio(curated_beats, work_dir, job_assets_dir, job_id)
+        bgm_mood = select_bgm_mood(str(article.get("category") or ""), title)
+        total_frames, audio_rel, captions = synthesize_editorial_audio(curated_beats, work_dir, job_assets_dir, job_id, mood=bgm_mood)
         props: Dict[str, Any] = {
             "title": title,
             "stampTitle": script_pkg["stamp_title"],
@@ -517,8 +555,8 @@ def _process_single_article(
             [
                 "npx", "remotion", "render", entry, "GlobeCueReelV3", str(raw_mp4),
                 f"--props={props_path}", "--codec=h264", "--x264-preset=veryfast",
-                "--pixel-format=yuv420p", "--crf=25", "--image-format=jpeg",
-                "--jpeg-quality=84", "--concurrency=4", "--log=error",
+                "--pixel-format=yuv420p", "--crf=25", "--audio-bitrate=128k",
+                "--image-format=jpeg", "--jpeg-quality=84", "--concurrency=4", "--log=error",
             ],
             cwd=str(REMOTION_DIR), check=True,
         )
@@ -559,6 +597,11 @@ def _process_single_article(
                 "cover_url": cover_url,
                 "preview_url": preview_url or "",
                 "article_url": f"https://globecue.tech/article/{slug}",
+                "category": str(article.get("category") or "world"),
+                "bgm_mood": bgm_mood,
+                "hook_style": "pattern_interrupt_v2",
+                "topic_tag": script_pkg.get("topic_tag", ""),
+                "yt_tags": script_pkg.get("yt_tags", []),
                 "captions": script_pkg["captions"],
                 "media_sha256": sha256_file(final_mp4),
                 "duration_sec": qc["duration"],
@@ -628,6 +671,13 @@ def main(argv: Optional[List[str]] = None) -> int:
         if str(a.get("slug") or "") not in blocked and str(a.get("hero_image_url") or "").startswith("https://")
     ]
     ranked_articles = prescan_articles_by_footage(raw_articles, max_scan=20)
+    lp = load_learning_profile(sb_url, sb_key, bucket)
+    top_cats = {str(c).lower() for c in (lp.get("top_categories") or [])} if int(lp.get("sample_count") or 0) >= 3 else set()
+    if top_cats:
+        ranked_articles.sort(
+            key=lambda a: int((a.get("_prescan") or {}).get("score") or 0) + (6 if str(a.get("category") or "").lower() in top_cats else 0),
+            reverse=True,
+        )
 
     built: List[Dict[str, Any]] = []
     errors: List[Dict[str, Any]] = []

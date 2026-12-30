@@ -36,7 +36,7 @@ export const CenteredSubtitles: React.FC<{ captions: CaptionPhrase[] }> = ({ cap
           display: "flex",
           flexWrap: "wrap",
           justifyContent: "center",
-          gap: "8px 14px",
+          gap: "10px 22px",
         }}
       >
         {active.words.map((w, idx) => {
@@ -46,9 +46,12 @@ export const CenteredSubtitles: React.FC<{ captions: CaptionPhrase[] }> = ({ cap
               key={`${w.startFrame}-${idx}`}
               style={{
                 color: isCurrent ? "#FACC15" : "#FFFFFF",
+                WebkitTextStroke: "2px rgba(11, 13, 18, 0.88)",
+                paintOrder: "stroke fill",
                 textShadow:
-                  "0 4px 18px rgba(0, 0, 0, 0.92), 0 2px 6px rgba(0, 0, 0, 0.96)",
-                transform: isCurrent ? "scale(1.06)" : "scale(1)",
+                  "0 4px 16px rgba(0, 0, 0, 0.92), 0 2px 6px rgba(0, 0, 0, 0.96)",
+                transform: isCurrent ? "scale(1.03)" : "scale(1)",
+                padding: "0 2px",
                 display: "inline-block",
               }}
             >
