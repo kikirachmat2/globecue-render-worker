@@ -1,5 +1,5 @@
 import React from "react";
-import { AbsoluteFill, Img, staticFile } from "remotion";
+import { AbsoluteFill, Img, OffthreadVideo, staticFile } from "remotion";
 import { ReelV3Props } from "./types";
 import { GlobeCueLogo } from "./components/GlobeCueLogo";
 import { YellowStampLowerThird } from "./components/YellowStampLowerThird";
@@ -9,14 +9,22 @@ export const CoverV3Composition: React.FC<ReelV3Props> = ({
   sourceLine,
   beats,
 }) => {
-  const first = beats[0];
+  const photoBeat = beats.find((b) => b.kind === "photo" && b.src) || beats[0];
   return (
     <AbsoluteFill style={{ backgroundColor: "#0B0D12" }}>
-      {first && first.src ? (
-        <Img
-          src={staticFile(first.src)}
-          style={{ width: "100%", height: "100%", objectFit: "cover" }}
-        />
+      {photoBeat && photoBeat.src ? (
+        photoBeat.kind === "photo" ? (
+          <Img
+            src={staticFile(photoBeat.src)}
+            style={{ width: "100%", height: "100%", objectFit: "cover" }}
+          />
+        ) : (
+          <OffthreadVideo
+            src={staticFile(photoBeat.src)}
+            muted
+            style={{ width: "100%", height: "100%", objectFit: "cover" }}
+          />
+        )
       ) : null}
       <AbsoluteFill
         style={{
