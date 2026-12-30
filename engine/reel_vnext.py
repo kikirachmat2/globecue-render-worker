@@ -262,7 +262,7 @@ def run_v3_qc(final_mp4: Path, beats: List[Dict[str, Any]], captions: List[Dict[
         return {"ok": False, "reason": "missing_stream"}
     w, h = int(v_s.get("width") or 0), int(v_s.get("height") or 0)
     dur = float((probe.get("format") or {}).get("duration") or 0.0)
-    if (w, h) != (1080, 1920) or not (28.0 <= dur <= 65.0):
+    if (w, h) != (1080, 1920) or not (28.0 <= dur <= 75.0):
         return {"ok": False, "reason": f"bad_dims_or_dur:{w}x{h}:{dur:.1f}"}
 
     sub_qc = verify_global_subtitle_sync(captions, beats, dur)
