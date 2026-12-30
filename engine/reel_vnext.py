@@ -69,7 +69,7 @@ def _extract_sentences(article: Dict[str, Any]) -> List[str]:
 
 def _remotion_entry_and_assets_root() -> Tuple[str, Path]:
     if (REMOTION_DIR / "build" / "index.html").exists():
-        return "build", REMOTION_DIR / "build"
+        return "build", REMOTION_DIR / "build" / "public"
     return "src/index.ts", REMOTION_DIR / "public"
 
 
