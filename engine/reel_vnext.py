@@ -588,6 +588,15 @@ def _process_single_article(
         shutil.rmtree(job_assets_dir, ignore_errors=True)
 
 
+def _is_curated_ready(item: Dict[str, Any]) -> bool:
+    if not isinstance(item, dict) or item.get("status") != "READY":
+        return False
+    cur = item.get("curator")
+    if not isinstance(cur, dict):
+        return False
+    return str(cur.get("verdict") or "").upper() == "APPROVE" and int(cur.get("score") or 0) >= 76
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="GlobeCue Yellow Stamp v2 Builder")
     parser.add_argument("--slot", type=int, default=int(os.getenv("REEL_MATRIX_SLOT", "0")))
@@ -607,13 +616,13 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 1
 
     queue = load_queue(sb_url, sb_key, bucket)
-    ready_count = sum(1 for it in (queue.get("items") or []) if it.get("status") == "READY")
+    ready_count = sum(1 for it in (queue.get("items") or []) if _is_curated_ready(it))
     if not args.preview_only and not args.force and ready_count >= args.target_stock:
         print(json.dumps({"status": "STOCK_FULL", "ready_count": ready_count, "target_stock": args.target_stock}))
         return 0
 
     max_builds = args.max_builds if args.max_builds > 0 else (1 if args.preview_only else max(1, min(2, args.target_stock - ready_count)))
-    blocked = {str(it.get("slug") or "") for it in (queue.get("items") or []) if it.get("status") in ("READY", "PUBLISHED")}
+    blocked = {str(it.get("slug") or "") for it in (queue.get("items") or []) if it.get("status") == "PUBLISHED" or _is_curated_ready(it)}
     raw_articles = [
         a for a in fetch_recent_articles(sb_url, sb_key, limit=25)
         if str(a.get("slug") or "") not in blocked and str(a.get("hero_image_url") or "").startswith("https://")
