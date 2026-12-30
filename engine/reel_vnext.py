@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import html
 import json
 import os
@@ -89,9 +90,54 @@ def load_learning_profile(sb_url: str, sb_key: str, bucket: str) -> Dict[str, An
     return {}
 
 
+HOOK_STYLE_GUIDES: Dict[str, str] = {
+    "contrast_paradox": "Start with a sharp, counter-intuitive contrast in the first 5 words (e.g. 'Finland hid a wartime city under its gyms.').",
+    "shock_number": "Lead immediately with a concrete, staggering dollar/scale number in the first 5 words (e.g. '$500 billion vanished in 48 hours as...').",
+    "direct_threat": "Open with immediate stakes affecting the viewer's wallet, tech, or security in the first 5 words.",
+    "insider_twist": "Open by exposing a hidden mechanism or quiet move insiders don't want noticed.",
+}
+CLOSING_STYLE_GUIDES: Dict[str, str] = {
+    "debate_question": "End with a sharp, opinion-splitting international debate question (8-11 words, NEVER generic 'What do you think?').",
+    "seamless_loop": "End with a tight cliffhanger/bridge sentence that flows grammatically right back into Beat 1's opening words.",
+}
+
+
+def choose_experiment_variant(learning_profile: Dict[str, Any], seed_str: str) -> Tuple[str, str]:
+    """80/20 epsilon-greedy selector across 4 hook styles & 2 closing styles."""
+    hooks = tuple(HOOK_STYLE_GUIDES.keys())
+    closings = tuple(CLOSING_STYLE_GUIDES.keys())
+    digest = hashlib.sha256(seed_str.encode("utf-8")).digest()
+    r_pct = int.from_bytes(digest[:2], "big") % 100
+    idx_h = int.from_bytes(digest[2:4], "big")
+    idx_c = int.from_bytes(digest[4:6], "big")
+
+    samples = int(learning_profile.get("sample_count") or 0)
+    avoid_h = set(learning_profile.get("avoid_hook_styles") or [])
+    elig_h = [h for h in hooks if h not in avoid_h] or list(hooks)
+
+    if samples < 3:
+        return elig_h[idx_h % len(elig_h)], closings[idx_c % len(closings)]
+
+    rec_h = str(learning_profile.get("recommended_hook_style") or elig_h[0])
+    rec_c = str(learning_profile.get("recommended_closing_style") or closings[0])
+    if rec_h not in elig_h:
+        rec_h = elig_h[0]
+    if rec_c not in closings:
+        rec_c = closings[0]
+
+    if r_pct < 80:
+        return rec_h, rec_c
+    alt_h = [h for h in elig_h if h != rec_h] or elig_h
+    alt_c = [c for c in closings if c != rec_c] or list(closings)
+    return alt_h[idx_h % len(alt_h)], alt_c[idx_c % len(alt_c)]
+
+
 def write_footage_matched_script(
     article: Dict[str, Any],
     clean_candidates: List[Dict[str, Any]],
+    hook_style: str = "contrast_paradox",
+    closing_style: str = "debate_question",
+    winning_examples: Optional[List[Dict[str, Any]]] = None,
 ) -> Tuple[Optional[Dict[str, Any]], str]:
     """1-Call Footage-Driven Scriptwriter: writes 8-9 snappy beats matched 1:1 to VERIFIED clean tiles + captions."""
     title = _clean_text(str(article.get("title") or ""))
@@ -101,15 +147,21 @@ def write_footage_matched_script(
         f"- tile_id={c['tile_id']} ({c['tier']}): {c.get('summary') or c['kind']}"
         for c in clean_candidates
     )
+    hook_dir = HOOK_STYLE_GUIDES.get(hook_style, HOOK_STYLE_GUIDES["contrast_paradox"])
+    close_dir = CLOSING_STYLE_GUIDES.get(closing_style, CLOSING_STYLE_GUIDES["debate_question"])
+    win_block = ""
+    if winning_examples:
+        ex_lines = "; ".join(f"{w.get('slug')} (score={w.get('virality_score')})" for w in winning_examples[:2])
+        win_block = f"\nRECENT AUDIENCE WINNERS (match this clarity & punch): {ex_lines}\n"
 
     prompt = (
         "You are a senior Vox / Morning Brew vertical video journalist writing for an INTERNATIONAL English audience (US, UK, Europe, global).\n"
         "Write EXACTLY 8-9 snappy beats (or 7 if fewer than 8 verified visuals exist), 90-115 words TOTAL (~9-13 words per beat), for a brisk 34-44s 9:16 news reel.\n"
         "CRITICAL HOOK & RETENTION RULES:\n"
-        "1. BEAT 1 (0-3.5s PATTERN-INTERRUPT HOOK, strictly 8-11 words): Start immediately with a startling contrast, hidden mechanism, shocking number, or direct global stakes in the FIRST 5 WORDS. FORBIDDEN openers: 'Did you know', 'Breaking news', 'Today', 'Recently', 'According to', 'In a world', or passive geographic openers ('Beneath X lies...'). MUST use a T1-VID (or T3-PIX) moving clip if available.\n"
+        f"1. BEAT 1 (0-3.5s HOOK, strictly 8-11 words): {hook_dir} FORBIDDEN openers: 'Did you know', 'Breaking news', 'Today', 'Recently', 'According to', 'In a world'. MUST use a T1-VID (or T3-PIX) moving clip if available.\n"
         "2. BEAT 2 (3.5-10s): Immediate concrete context while Yellow Stamp appears at 4s-10s.\n"
         "3. BEATS 3-7 (10-32s): Fast active-voice escalation (~3.5-4.5s per visual cut). Beat 4 MUST deliver a retention twist or global stakes. Explain global relevance & convert local metrics/currencies to USD/global equivalents when helpful.\n"
-        "4. FINAL BEAT (Peak-End Rule): Place the 2nd strongest visual on the final beat and end with EITHER a sharp opinion-splitting international debate question (8-11 words) OR a seamless loop bridge back to Beat 1.\n"
+        f"4. FINAL BEAT (Peak-End Rule): Place the 2nd strongest visual on the final beat. {close_dir}\n"
         "5. Ground EVERY fact, number, and name in PROVIDED FACTS (zero hallucination). Zero repetition, NO em-dashes, NO AI clichés.\n"
         "6. Match EACH beat to 1 UNIQUE `tile_id` from VERIFIED VISUALS below (prioritize T1-VID > T2-IMG > T3-PIX, NEVER reuse a tile_id).\n"
         "7. Also output `stamp_title` (6-9 words, max 52 chars), `topic_tag` (1-2 word Threads topic, e.g. 'Global Security'), `yt_tags` (6-8 SEO tags list), and platform-native `captions`:\n"
@@ -120,8 +172,8 @@ def write_footage_matched_script(
         "   - telegram: 1-2 crisp editorial takeaway lines (ZERO hashtags)\n"
         "Return ONLY JSON:\n"
         "{\"stamp_title\": \"...\", \"topic_tag\": \"...\", \"yt_tags\": [\"...\"], \"beats\": [{\"narration\": \"...\", \"tile_id\": 1}], "
-        "\"captions\": {\"instagram\": \"...\", \"facebook\": \"...\", \"threads\": \"...\", \"youtube\": \"...\", \"telegram\": \"...\"}}\n\n"
-        f"HEADLINE: {title}\nFACTS: {facts_context}\n\nVERIFIED VISUALS:\n{tile_lines}"
+        "\"captions\": {\"instagram\": \"...\", \"facebook\": \"...\", \"threads\": \"...\", \"youtube\": \"...\", \"telegram\": \"...\"}}\n"
+        f"{win_block}\nHEADLINE: {title}\nFACTS: {facts_context}\n\nVERIFIED VISUALS:\n{tile_lines}"
     )
     res, tag = call_text_json(prompt, temperature=0.4)
     if not res or not isinstance(res.get("beats"), list):
@@ -189,6 +241,8 @@ def write_footage_matched_script(
         "stamp_title": stamp_title or title[:64],
         "topic_tag": topic_tag,
         "yt_tags": yt_tags,
+        "hook_style": hook_style,
+        "closing_style": closing_style,
         "beats": beats[:9],
         "unused_pool": unused_pool,
         "captions": captions,
@@ -472,6 +526,7 @@ def _process_single_article(
     sb_key: str,
     bucket: str,
     pixabay_key: str,
+    learning_profile: Optional[Dict[str, Any]] = None,
 ) -> Tuple[bool, Dict[str, Any]]:
     t0 = time.time()
     slug = str(article["slug"])
@@ -498,7 +553,15 @@ def _process_single_article(
         if not clean_candidates:
             return False, {"status": "PRE_CURATION_FAILED", "slug": slug, "reason": cat_tag}
 
-        script_pkg, script_tag = write_footage_matched_script(article, clean_candidates)
+        lp = learning_profile or {}
+        hook_style, closing_style = choose_experiment_variant(lp, slug)
+        script_pkg, script_tag = write_footage_matched_script(
+            article,
+            clean_candidates,
+            hook_style=hook_style,
+            closing_style=closing_style,
+            winning_examples=lp.get("winning_examples") or [],
+        )
         if not script_pkg:
             return False, {"status": "SCRIPT_FAILED", "slug": slug, "reason": script_tag}
 
@@ -599,7 +662,8 @@ def _process_single_article(
                 "article_url": f"https://globecue.tech/article/{slug}",
                 "category": str(article.get("category") or "world"),
                 "bgm_mood": bgm_mood,
-                "hook_style": "pattern_interrupt_v2",
+                "hook_style": script_pkg.get("hook_style", "contrast_paradox"),
+                "closing_style": script_pkg.get("closing_style", "debate_question"),
                 "topic_tag": script_pkg.get("topic_tag", ""),
                 "yt_tags": script_pkg.get("yt_tags", []),
                 "captions": script_pkg["captions"],
@@ -673,17 +737,23 @@ def main(argv: Optional[List[str]] = None) -> int:
     ranked_articles = prescan_articles_by_footage(raw_articles, max_scan=20)
     lp = load_learning_profile(sb_url, sb_key, bucket)
     top_cats = {str(c).lower() for c in (lp.get("top_categories") or [])} if int(lp.get("sample_count") or 0) >= 3 else set()
-    if top_cats:
-        ranked_articles.sort(
-            key=lambda a: int((a.get("_prescan") or {}).get("score") or 0) + (6 if str(a.get("category") or "").lower() in top_cats else 0),
-            reverse=True,
-        )
+    avoid_cats = {str(c).lower() for c in (lp.get("avoid_categories") or [])} if int(lp.get("sample_count") or 0) >= 3 else set()
+    if top_cats or avoid_cats:
+        def _rank_key(a: Dict[str, Any]) -> int:
+            base = int((a.get("_prescan") or {}).get("score") or 0)
+            cat = str(a.get("category") or "").lower()
+            if cat in top_cats:
+                return base + 8
+            if cat in avoid_cats:
+                return base - 6
+            return base
+        ranked_articles.sort(key=_rank_key, reverse=True)
 
     built: List[Dict[str, Any]] = []
     errors: List[Dict[str, Any]] = []
     for idx, art in enumerate(ranked_articles[: max(1, args.max_candidates)], 1):
         ps_score = (art.get("_prescan") or {}).get("score", 0)
-        ok, res = _process_single_article(art, args.slot + idx - 1, args.preview_only, sb_url, sb_key, bucket, pixabay_key)
+        ok, res = _process_single_article(art, args.slot + idx - 1, args.preview_only, sb_url, sb_key, bucket, pixabay_key, learning_profile=lp)
         print(
             f"[CANDIDATE {idx}/{args.max_candidates}] prescan={ps_score} slug={art.get('slug')} status={res.get('status')}",
             file=sys.stderr, flush=True,

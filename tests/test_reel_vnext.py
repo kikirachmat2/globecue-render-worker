@@ -213,3 +213,18 @@ def test_select_bgm_mood_and_beat1_moving_video_enforcement():
     assert pkg is not None
     assert pkg["beats"][0]["kind"] == "video"
     assert pkg["topic_tag"] == "Tech News"
+
+
+def test_choose_experiment_variant_avoids_killed_and_explores():
+    from engine.reel_vnext import choose_experiment_variant
+
+    lp = {
+        "sample_count": 5,
+        "recommended_hook_style": "shock_number",
+        "recommended_closing_style": "seamless_loop",
+        "avoid_hook_styles": ["direct_threat"],
+    }
+    chosen = {choose_experiment_variant(lp, f"slug-{i}") for i in range(40)}
+    assert ("shock_number", "seamless_loop") in chosen
+    assert all(h != "direct_threat" for h, _ in chosen)
+    assert len(chosen) >= 2
