@@ -17,13 +17,29 @@ import { CenteredSubtitles } from "./components/CenteredSubtitles";
 const BeatStage: React.FC<{ beat: BeatItem; isFirst: boolean }> = ({ beat, isFirst }) => {
   const frame = useCurrentFrame();
   const dur = Math.max(1, beat.durationInFrames);
-  const scale = interpolate(frame, [0, dur], [1.0, 1.07]);
-  const fadeIn = isFirst
-    ? 1
-    : interpolate(frame, [0, 4], [0.65, 1], { extrapolateRight: "clamp" });
+  const style = beat.motionStyle || "punch_in";
+
+  let transform = "scale(1.05)";
+  if (style === "punch_in") {
+    const s = interpolate(frame, [0, dur], [1.02, 1.16]);
+    transform = `scale(${s})`;
+  } else if (style === "zoom_out") {
+    const s = interpolate(frame, [0, dur], [1.18, 1.03]);
+    transform = `scale(${s})`;
+  } else if (style === "pan_left") {
+    const tx = interpolate(frame, [0, dur], [38, -38]);
+    transform = `scale(1.18) translateX(${tx}px)`;
+  } else if (style === "pan_right") {
+    const tx = interpolate(frame, [0, dur], [-38, 38]);
+    transform = `scale(1.18) translateX(${tx}px)`;
+  }
+
+  const flashOpacity = isFirst
+    ? 0
+    : interpolate(frame, [0, 3], [0.24, 0], { extrapolateRight: "clamp" });
 
   return (
-    <AbsoluteFill style={{ backgroundColor: "#0B0D12", opacity: fadeIn }}>
+    <AbsoluteFill style={{ backgroundColor: "#0B0D12" }}>
       {beat.kind === "photo" && beat.src ? (
         <Img
           src={staticFile(beat.src)}
@@ -31,7 +47,7 @@ const BeatStage: React.FC<{ beat: BeatItem; isFirst: boolean }> = ({ beat, isFir
             width: "100%",
             height: "100%",
             objectFit: "cover",
-            transform: `scale(${scale})`,
+            transform,
           }}
         />
       ) : beat.src ? (
@@ -42,7 +58,7 @@ const BeatStage: React.FC<{ beat: BeatItem; isFirst: boolean }> = ({ beat, isFir
             width: "100%",
             height: "100%",
             objectFit: "cover",
-            transform: `scale(${scale})`,
+            transform,
           }}
         />
       ) : null}
@@ -52,6 +68,9 @@ const BeatStage: React.FC<{ beat: BeatItem; isFirst: boolean }> = ({ beat, isFir
             "linear-gradient(180deg, rgba(11,13,18,0.42) 0%, rgba(11,13,18,0.0) 26%, rgba(11,13,18,0.12) 60%, rgba(11,13,18,0.82) 100%)",
         }}
       />
+      {flashOpacity > 0 ? (
+        <AbsoluteFill style={{ backgroundColor: "#FFFFFF", opacity: flashOpacity }} />
+      ) : null}
     </AbsoluteFill>
   );
 };

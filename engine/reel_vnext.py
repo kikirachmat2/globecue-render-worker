@@ -27,7 +27,6 @@ from engine.audio_studio import synthesize_editorial_audio  # noqa: E402
 from engine.reel_queue import load_queue, make_title_hash, save_queue, sha256_file, upload_file  # noqa: E402
 from engine.visual_researcher import (  # noqa: E402
     download_and_normalize_image,
-    download_and_prepare_clip,
     research_article_visuals,
 )
 
@@ -138,27 +137,56 @@ def _generate_engaging_script(article: Dict[str, Any], sents: List[str]) -> Opti
     return None
 
 
-def build_yellow_stamp_beats(article: Dict[str, Any], clip_rels: List[str], hero_rel: str) -> List[Dict[str, Any]]:
-    """Pair 8-12 engaging beats with Hero Photo (Beats 1-2) and curated HD B-roll (Beats 3-N)."""
+MOTION_STYLES = ("punch_in", "pan_left", "zoom_out", "pan_right")
+
+
+def build_yellow_stamp_beats(article: Dict[str, Any], photo_rels: List[str]) -> List[Dict[str, Any]]:
+    """Pair 8-12 engaging beats with real news photos."""
     sents = _extract_sentences(article)
     llm_beats = _generate_engaging_script(article, sents)
     narrations = llm_beats if llm_beats else (sents[:9] if len(sents) >= 6 else (sents + [_clean_text(str(article.get("title") or ""))])[:8])
 
     beats: List[Dict[str, Any]] = []
     for idx, nar in enumerate(narrations):
-        if idx < 2:
-            kind, src = "photo", hero_rel
-        else:
-            kind, src = "video", clip_rels[(idx - 2) % len(clip_rels)]
         beats.append({
             "id": f"b{idx + 1}",
-            "kind": kind,
-            "src": src,
+            "kind": "photo",
+            "src": photo_rels[idx % len(photo_rels)],
+            "motionStyle": MOTION_STYLES[idx % len(MOTION_STYLES)],
             "narration": nar,
             "startFrame": 0,
             "durationInFrames": 90,
         })
     return beats
+
+
+def subdivide_fast_photo_cuts(beats: List[Dict[str, Any]], photo_rels: List[str], max_frames: int = 105) -> List[Dict[str, Any]]:
+    """Subdivide beats longer than ~3.5s into 2 fast ~2.5-3.2s photo cuts so visuals never sit still."""
+    out: List[Dict[str, Any]] = []
+    photo_idx = 0
+    for b in beats:
+        sf = int(b["startFrame"])
+        df = int(b["durationInFrames"])
+        if df > max_frames and len(photo_rels) >= 2:
+            half = df // 2
+            for part_i, (p_sf, p_df) in enumerate(((sf, half), (sf + half, df - half))):
+                out.append({
+                    **b,
+                    "id": f"{b['id']}_{part_i}",
+                    "src": photo_rels[photo_idx % len(photo_rels)],
+                    "motionStyle": MOTION_STYLES[photo_idx % len(MOTION_STYLES)],
+                    "startFrame": p_sf,
+                    "durationInFrames": p_df,
+                })
+                photo_idx += 1
+        else:
+            out.append({
+                **b,
+                "src": photo_rels[photo_idx % len(photo_rels)],
+                "motionStyle": MOTION_STYLES[photo_idx % len(MOTION_STYLES)],
+            })
+            photo_idx += 1
+    return out
 
 
 def verify_global_subtitle_sync(captions: List[Dict[str, Any]], beats: List[Dict[str, Any]], duration_sec: float) -> Dict[str, Any]:
@@ -287,13 +315,13 @@ def main(argv: Optional[List[str]] = None) -> int:
     sb_url = os.getenv("SUPABASE_URL", "").strip()
     sb_key = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
     bucket = os.getenv("GLOBECUE_STORAGE_BUCKET", "globecue-media").strip() or "globecue-media"
-    pixabay_key = os.getenv("PIXABAY_API_KEY", "").strip()
+    serper_key = os.getenv("SERPER_API_KEY", "").strip()
     if not sb_url or not sb_key:
         print(json.dumps({"status": "ERROR", "reason": "missing_supabase_env"}))
         return 1
 
     articles = fetch_recent_articles(sb_url, sb_key, limit=25)
-    found = research_article_visuals(articles, pixabay_key, min_clips=4)
+    found = research_article_visuals(articles, serper_key, min_photos=6)
     if not found:
         print(json.dumps({"status": "NO_VISUALLY_READY_ARTICLE"}))
         return 1
@@ -312,25 +340,21 @@ def main(argv: Optional[List[str]] = None) -> int:
     job_assets_dir.mkdir(parents=True, exist_ok=True)
 
     try:
-        hero_jpg = job_assets_dir / "hero.jpg"
-        if not download_and_normalize_image(str(article["hero_image_url"]), hero_jpg):
-            print(json.dumps({"status": "HERO_DOWNLOAD_FAILED", "slug": slug}))
-            return 1
-        hero_rel = f"job_assets/{job_id}/hero.jpg"
-
-        clip_rels: List[str] = []
-        for idx, c in enumerate(found["clips"][:8]):
-            out_mp4 = job_assets_dir / f"clip_{idx}.mp4"
-            if download_and_prepare_clip(c["url"], work_dir / f"raw_clip_{idx}.mp4", out_mp4):
-                clip_rels.append(f"job_assets/{job_id}/clip_{idx}.mp4")
-            if len(clip_rels) >= 6:
+        photo_rels: List[str] = []
+        seen_hashes: set = set()
+        for idx, p_url in enumerate(found["photo_urls"]):
+            out_jpg = job_assets_dir / f"photo_{idx}.jpg"
+            if download_and_normalize_image(p_url, out_jpg, seen_hashes=seen_hashes):
+                photo_rels.append(f"job_assets/{job_id}/photo_{idx}.jpg")
+            if len(photo_rels) >= 14:
                 break
-        if len(clip_rels) < 3:
-            print(json.dumps({"status": "CLIP_PREP_FAILED", "slug": slug, "count": len(clip_rels)}))
+        if len(photo_rels) < 5:
+            print(json.dumps({"status": "PHOTO_PREP_FAILED", "slug": slug, "count": len(photo_rels)}))
             return 1
 
-        beats = build_yellow_stamp_beats(article, clip_rels, hero_rel)
-        total_frames, audio_rel, captions = synthesize_editorial_audio(beats, work_dir, job_assets_dir, job_id)
+        audio_beats = build_yellow_stamp_beats(article, photo_rels)
+        total_frames, audio_rel, captions = synthesize_editorial_audio(audio_beats, work_dir, job_assets_dir, job_id)
+        beats = subdivide_fast_photo_cuts(audio_beats, photo_rels, max_frames=105)
 
         props = {
             "title": title,

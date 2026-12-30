@@ -1,7 +1,10 @@
+export type MotionStyle = "punch_in" | "pan_left" | "pan_right" | "zoom_out";
+
 export type BeatItem = {
   id: string;
   kind: "photo" | "video";
   src: string;
+  motionStyle?: MotionStyle;
   narration: string;
   startFrame: number;
   durationInFrames: number;
