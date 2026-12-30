@@ -187,10 +187,15 @@ def zura_final_video_curator(
         "You are Zura, GlobeCue's strict Final Video Curator.\n"
         "Inspect this rendered 9:16 news video contact sheet (B1..B8) and its spoken script.\n"
         "Verify script facts strictly against PROVIDED ARTICLE FACTS below — do NOT reject accurate recent 2025-2026 facts based on older memory.\n"
+        "OFFICIAL GLOBECUE GRAPHICS (intentional, DO NOT flag as third-party overlays):\n"
+        "- Top-left white 'G GLOBECUE.' logo.\n"
+        "- Official GlobeCue Yellow Stamp lower-third on B2 (4s-10s): solid yellow #FACC15 headline box + black sub-bar '▸ SOURCE • DATE' (only flag if it physically overlaps the centered subtitles below).\n"
+        "- Centered white subtitles with yellow active word highlight below the middle.\n"
+        "- Any dark blank tile labeled 'END' at the bottom-right of the grid is contact-sheet padding, NOT a repeated video beat.\n"
         "REJECT if ANY of these fail:\n"
         "1. Off-topic visuals, random TV anchors, chat/social/document/foreign-text screenshots, or stock watermarks.\n"
         "2. Faces or main objects awkwardly cut off on the edge.\n"
-        "3. Official GLOBECUE. logo missing/unreadable or Yellow Stamp broken/overlapping subtitles.\n"
+        "3. Official GLOBECUE. logo missing/unreadable or Yellow Stamp overlapping subtitles.\n"
         "4. Centered subtitles overlapping graphics or unreadable.\n"
         "5. Repetitive or robotic script.\n"
         f"TITLE: {title}\nSCRIPT: {script_text[:1800]}{facts_block}\n"
@@ -308,7 +313,9 @@ def _render_storyboard_frames(
 
     cols = 4 if len(tiles) <= 8 else 5
     while len(tiles) < cols * 2:
-        tiles.append(tiles[-1].copy())
+        blank = np.full((480, 270, 3), (11, 13, 18), dtype=np.uint8)
+        cv2.putText(blank, "END", (95, 245), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (90, 96, 110), 2)
+        tiles.append(blank)
     sheet = np.vstack([np.hstack(tiles[:cols]), np.hstack(tiles[cols : cols * 2])])
     cv2.imwrite(str(out_sheet_jpg), sheet, [cv2.IMWRITE_JPEG_QUALITY, 88])
     return out_sheet_jpg.exists()

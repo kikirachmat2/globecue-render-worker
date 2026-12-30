@@ -282,7 +282,10 @@ def prescan_articles_by_footage(articles: List[Dict[str, Any]], max_scan: int = 
         for u in _quick_bing_photos(f"{short_q} news", count=10):
             _add(u)
 
-        score = (len(dm_hits) * 5) + min(len(photo_urls), 12) + (2 if hero_ok else 0)
+        dm_news_bonus = sum(
+            2 for h in dm_hits if str(h.get("channel") or "").lower() in PREFERRED_DM_CHANNELS
+        )
+        score = (len(dm_hits) * 5) + dm_news_bonus + min(len(photo_urls), 12) + (2 if hero_ok else 0)
         art["_prescan"] = {"score": score, "dm_hits": dm_hits, "photo_urls": photo_urls}
         return art
 

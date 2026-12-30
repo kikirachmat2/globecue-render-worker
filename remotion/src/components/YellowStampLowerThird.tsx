@@ -49,7 +49,7 @@ export const YellowStampLowerThird: React.FC<{
     <div
       style={{
         position: "absolute",
-        bottom: 770,
+        bottom: 830,
         left: 0,
         width: 912,
         zIndex: 35,
