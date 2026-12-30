@@ -5,12 +5,83 @@ from __future__ import annotations
 import asyncio
 import math
 import os
+import re
 import subprocess
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
 FPS = 30
 SR = 48000
+
+
+def _normalize_for_tts(text: str) -> str:
+    """Normalize numbers and hyphens so Edge-TTS speaks smoothly without comma pauses."""
+    s = (text or "").replace("\u2014", ", ").replace("\u2013", ", ").replace("—", ", ").replace("–", ", ")
+    s = re.sub(r"(?<=\d),(?=\d{3}\b)", "", s)
+    s = re.sub(r"(\d)-([A-Za-z])", r"\1 \2", s)
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def _clean_caption_word(word: str) -> str:
+    """Strip ugly trailing/leading punctuation while preserving ?, !, $, %, apostrophes, and formatting >999."""
+    w = (word or "").strip()
+    w = w.strip(" \t\r\n,.;:\"'()[]{}\u2014\u2013—–")
+    if not w or not re.search(r"[A-Za-z0-9]", w):
+        return ""
+    if re.fullmatch(r"\d{4,7}", w):
+        n = int(w)
+        if not (1900 <= n <= 2099):
+            return f"{n:,}"
+    return w
+
+
+def _chunk_caption_words(
+    word_events: List[Tuple[str, float, float]],
+    cursor_sec: float,
+    theme: str = "dark",
+    max_words: int = 4,
+    max_chars: int = 24,
+) -> List[Dict[str, Any]]:
+    """Group cleaned words into balanced 2-4 word phrases with zero 1-word orphans."""
+    cleaned: List[Dict[str, Any]] = []
+    for w_txt, w_st, w_en in word_events:
+        cw = _clean_caption_word(w_txt)
+        if not cw:
+            continue
+        wf0 = int(round((cursor_sec + w_st) * FPS))
+        wf1 = max(wf0 + 2, int(round((cursor_sec + w_en) * FPS)))
+        cleaned.append({"word": cw, "startFrame": wf0, "endFrame": wf1})
+
+    if not cleaned:
+        return []
+
+    groups: List[List[Dict[str, Any]]] = []
+    cur: List[Dict[str, Any]] = []
+    cur_chars = 0
+    for w_obj in cleaned:
+        wlen = len(w_obj["word"])
+        if cur and (len(cur) >= max_words or (cur_chars + 1 + wlen) > max_chars):
+            groups.append(cur)
+            cur = [w_obj]
+            cur_chars = wlen
+        else:
+            cur.append(w_obj)
+            cur_chars = (cur_chars + 1 + wlen) if len(cur) > 1 else wlen
+    if cur:
+        groups.append(cur)
+
+    if len(groups) >= 2 and len(groups[-1]) == 1 and len(groups[-2]) >= 3:
+        groups[-1].insert(0, groups[-2].pop())
+
+    return [
+        {
+            "words": grp,
+            "startFrame": grp[0]["startFrame"],
+            "endFrame": grp[-1]["endFrame"] + 2,
+            "theme": theme,
+        }
+        for grp in groups
+    ]
 
 
 def _generate_editorial_bgm(duration_sec: float, out_wav: Path) -> None:
@@ -163,7 +234,7 @@ def synthesize_editorial_audio(
     all_phrases: List[Dict[str, Any]] = []
 
     for idx, beat in enumerate(beats):
-        txt = str(beat["narration"]).strip()
+        txt = _normalize_for_tts(str(beat["narration"]).strip())
         wav_48k = work_dir / f"beat_{idx}_48k.wav"
         word_events: List[Tuple[str, float, float]] = []
         ok = False
@@ -209,22 +280,7 @@ def synthesize_editorial_audio(
         beat["startFrame"] = start_f
         beat["durationInFrames"] = max(24, end_f - start_f)
 
-        # Group words into 3-4 word global-timeline phrases
-        for g_start in range(0, len(word_events), 4):
-            grp = word_events[g_start : g_start + 4]
-            w_objs = []
-            for w_txt, w_st, w_en in grp:
-                wf0 = int(round((cursor_sec + w_st) * FPS))
-                wf1 = max(wf0 + 2, int(round((cursor_sec + w_en) * FPS)))
-                w_objs.append({"word": w_txt, "startFrame": wf0, "endFrame": wf1})
-            all_phrases.append(
-                {
-                    "words": w_objs,
-                    "startFrame": w_objs[0]["startFrame"],
-                    "endFrame": w_objs[-1]["endFrame"] + 2,
-                    "theme": beat.get("theme", "dark"),
-                }
-            )
+        all_phrases.extend(_chunk_caption_words(word_events, cursor_sec, theme=str(beat.get("theme", "dark"))))
 
         vtype = beat.get("visualType", "")
         if idx == 0:

@@ -88,19 +88,24 @@ def write_footage_matched_script(
     )
 
     prompt = (
-        "You are a senior Vox / Morning Brew vertical video journalist.\n"
-        "Write EXACTLY 7 beats (or 6 if fewer than 7 verified visuals are available), 95-120 words TOTAL (~13-15 words per beat), for a 40-50s 9:16 news reel.\n"
-        "CRITICAL RULES:\n"
-        "1. Strictly ground EVERY fact, number, and name in PROVIDED FACTS (zero hallucination).\n"
-        "2. Beat 1: Sharp curiosity hook (no 'Did you know', no 'Breaking news').\n"
-        "3. Beats 2-6/7: Concrete facts & stakes. Every beat MUST add NEW info (zero repetition).\n"
-        "4. Final beat: Punchy closing question.\n"
-        "5. NO em-dashes, NO AI clichés.\n"
+        "You are a senior Vox / Morning Brew vertical video journalist writing for an INTERNATIONAL English audience (US, UK, Europe, global).\n"
+        "Write EXACTLY 7 beats (or 6 if fewer than 7 verified visuals are available), 95-115 words TOTAL (~11-14 words per beat), for a 38-46s 9:16 news reel.\n"
+        "CRITICAL HOOK & RETENTION RULES:\n"
+        "1. BEAT 1 (0-3s PATTERN-INTERRUPT HOOK, strictly 8-12 words): Start immediately with a startling contrast, hidden mechanism, shocking number, or direct global stakes in the FIRST 5 WORDS (e.g. 'Finland hid an entire wartime city under its playgrounds.'). FORBIDDEN openers: 'Did you know', 'Breaking news', 'Today', 'Recently', 'According to', 'In a world', or passive geographic openers ('Beneath X lies...'). Prefer a T1-VID moving clip for Beat 1.\n"
+        "2. BEAT 2 (3-10s): Immediate concrete context while Yellow Stamp appears at 4s-10s.\n"
+        "3. BEATS 3-6 (10-35s): Fast active-voice escalation. Beat 4 MUST deliver a retention twist or global stakes ('Here is the twist...' / 'Why this hits global markets...'). Explain global relevance & convert local metrics/currencies to USD/global equivalents when helpful.\n"
+        "4. FINAL BEAT (35-43s): Specific opinion-splitting international debate question (8-12 words) that triggers comments (NEVER generic 'What do you think?').\n"
+        "5. Ground EVERY fact, number, and name in PROVIDED FACTS (zero hallucination). Zero repetition, NO em-dashes, NO AI clichés.\n"
         "6. Match EACH beat to 1 UNIQUE `tile_id` from VERIFIED VISUALS below (prioritize T1-VID > T2-IMG > T3-PIX, NEVER reuse a tile_id) so narration matches what is on screen.\n"
-        "7. Also write `stamp_title` (6-9 words, max 52 chars) and short human-grade `captions` for instagram, facebook, threads, telegram.\n"
+        "7. Also write `stamp_title` (6-9 words, max 52 chars) and platform-native `captions`:\n"
+        "   - instagram: hook + question + 4 tight global hashtags\n"
+        "   - facebook: 2 punchy lines + question + 3 hashtags\n"
+        "   - threads: 1 sharp conversational take + debate question (ZERO hashtags)\n"
+        "   - youtube: 2-3 SEO-rich sentences for Shorts discovery\n"
+        "   - telegram: 1-2 crisp editorial takeaway lines (ZERO hashtags)\n"
         "Return ONLY JSON:\n"
         "{\"stamp_title\": \"...\", \"beats\": [{\"narration\": \"...\", \"tile_id\": 1}], "
-        "\"captions\": {\"instagram\": \"...\", \"facebook\": \"...\", \"threads\": \"...\", \"telegram\": \"...\"}}\n\n"
+        "\"captions\": {\"instagram\": \"...\", \"facebook\": \"...\", \"threads\": \"...\", \"youtube\": \"...\", \"telegram\": \"...\"}}\n\n"
         f"HEADLINE: {title}\nFACTS: {facts_context}\n\nVERIFIED VISUALS:\n{tile_lines}"
     )
     res, tag = call_text_json(prompt, temperature=0.4)
@@ -161,6 +166,11 @@ def verify_global_subtitle_sync(captions: List[Dict[str, Any]], beats: List[Dict
     last_sec = captions[-1]["endFrame"] / FPS
     if first_sec > 1.5 or last_sec < (duration_sec - 3.0):
         return {"ok": False, "reason": f"subtitle_span_bad:{first_sec:.1f}->{last_sec:.1f}/{duration_sec:.1f}"}
+    for c in captions:
+        for w in c.get("words") or []:
+            wt = str(w.get("word") or "")
+            if wt.endswith((",", ".", ";")):
+                return {"ok": False, "reason": f"ugly_caption_punctuation:{wt}"}
     matched = 0
     for b in beats:
         mid_f = int(b["startFrame"] + b["durationInFrames"] * 0.5)
@@ -368,7 +378,9 @@ def run_v3_qc(final_mp4: Path, beats: List[Dict[str, Any]], captions: List[Dict[
     if len(tiles) >= 5:
         cols = 4 if len(tiles) <= 8 else 5
         while len(tiles) < cols * 2:
-            tiles.append(tiles[-1].copy())
+            blank = np.full((480, 270, 3), (11, 13, 18), dtype=np.uint8)
+            cv2.putText(blank, "END", (95, 245), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (90, 96, 110), 2)
+            tiles.append(blank)
         cv2.imwrite(
             str(preview_jpg),
             np.vstack([np.hstack(tiles[:cols]), np.hstack(tiles[cols : cols * 2])]),

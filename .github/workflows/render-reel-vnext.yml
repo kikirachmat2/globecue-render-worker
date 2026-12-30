@@ -1,12 +1,14 @@
 name: Render GlobeCue Reels vNext
 
 on:
+  schedule:
+    - cron: "0 1,7,11 * * *"
   workflow_dispatch:
     inputs:
       preview_only:
         description: "Upload prototype to reels/preview/ only (do not touch queue.json)"
         required: false
-        default: "true"
+        default: "false"
       force:
         description: "Bypass max_stock check"
         required: false
@@ -76,7 +78,7 @@ jobs:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
         run: |
           PREV_FLAG=""
-          if [ "${{ github.event.inputs.preview_only || 'true' }}" = "true" ]; then
+          if [ "${{ github.event.inputs.preview_only || 'false' }}" = "true" ]; then
             PREV_FLAG="--preview-only"
           fi
           FORCE_FLAG=""

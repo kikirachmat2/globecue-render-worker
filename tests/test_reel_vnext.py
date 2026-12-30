@@ -150,3 +150,32 @@ def test_verify_global_subtitle_sync_passes_when_aligned():
     ]
     res = verify_global_subtitle_sync(captions, beats, duration_sec=24.0)
     assert res["ok"] is True
+
+
+def test_verify_global_subtitle_sync_rejects_trailing_comma():
+    beats = [{"id": f"b{i}", "narration": f"Unique fact number {i}.", "startFrame": i * 120, "durationInFrames": 120} for i in range(6)]
+    captions = [
+        {"words": [{"word": "Unique,", "startFrame": i * 120 + 10, "endFrame": i * 120 + 110}], "startFrame": i * 120 + 5, "endFrame": i * 120 + 115}
+        for i in range(6)
+    ]
+    res = verify_global_subtitle_sync(captions, beats, duration_sec=24.0)
+    assert res["ok"] is False
+    assert "ugly_caption_punctuation" in res["reason"]
+
+
+def test_normalize_for_tts_and_clean_caption_word():
+    from engine.audio_studio import _clean_caption_word, _normalize_for_tts
+
+    assert _normalize_for_tts("1,300-kilometer border") == "1300 kilometer border"
+    assert _clean_caption_word("pool,") == "pool"
+    assert _clean_caption_word("power?") == "power?"
+    assert _clean_caption_word("1300") == "1,300"
+    assert _clean_caption_word("2026") == "2026"
+
+
+def test_chunk_caption_words_avoids_one_word_orphan():
+    from engine.audio_studio import _chunk_caption_words
+
+    words = [("One", 0.0, 0.2), ("two", 0.2, 0.4), ("three", 0.4, 0.6), ("four", 0.6, 0.8), ("five?", 0.8, 1.0)]
+    phrases = _chunk_caption_words(words, cursor_sec=0.0)
+    assert [len(p["words"]) for p in phrases] == [3, 2]
