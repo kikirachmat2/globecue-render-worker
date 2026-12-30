@@ -317,7 +317,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="GlobeCue Yellow Stamp v2 Builder")
     parser.add_argument("--slot", type=int, default=int(os.getenv("REEL_MATRIX_SLOT", "0")))
     parser.add_argument("--preview-only", action="store_true")
-    parser.add_argument("--max-candidates", type=int, default=3)
+    parser.add_argument("--max-candidates", type=int, default=6)
     args = parser.parse_args(argv)
 
     sb_url = os.getenv("SUPABASE_URL", "").strip()

@@ -295,7 +295,8 @@ def curate_and_match_visuals(
     prompt = (
         f"You are GlobeCue's Visual Director. Story: \"{article_title}\"\n"
         f"Inspect the numbered contact sheet [1..{len(candidates)}].\n"
-        "REJECT any tile showing: unrelated company/brand, random TV anchor/YouTuber talking, chat/social/document/foreign-text screenshot, clickbait text-heavy poster, or blurry/dark frame.\n"
+        "REJECT any tile showing: unrelated company/brand, random TV anchor/YouTuber talking, ANY screenshot of a webpage/document/chat/social-post, ANY image with big overlaid headlines/text (like SCMP/YouTube thumbnails), or blurry/dark frame.\n"
+        "Prefer clean photography (T2-IMG without text) and clean moving video (T1-VID / T3-PIX).\n"
         "Assign 1 UNIQUE KEEP tile to EACH beat below (prioritize T1-VID > T2-IMG > T3-PIX, never reuse the same tile_id across beats).\n"
         "For each assignment also output:\n"
         "- focus_x: horizontal center of the main subject/face (0.0=left, 0.5=center, 1.0=right)\n"
